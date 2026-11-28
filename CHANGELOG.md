@@ -1,3 +1,10 @@
+## v2.0.8 (2026-11-28)
+
+### Fix
+
+- **deps**: bump github.com/jedib0t/go-pretty/v6 from 6.8.3 to 6.9.2
+- **deps**: bump github.com/spf13/pflag from 1.0.10 to 1.1.0 (#126)
+
 ## v2.0.7 (2026-11-27)
 
 ### Refactor
