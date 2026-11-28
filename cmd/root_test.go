@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -680,16 +681,7 @@ func Test_initializeConfig(t *testing.T) {
 	log := logger.GetLogger()
 	v := viper.New()
 
-	// Create a temporary directory for test config
-	tempDir := t.TempDir()
-	t.Setenv("HOME", tempDir)
-
-	configDir := filepath.Join(tempDir, ".config")
-
-	// Create the config directory
-	if err := os.MkdirAll(configDir, 0755); err != nil {
-		t.Fatalf("Failed to create config directory: %v", err)
-	}
+	setupTestHome(t)
 
 	// Create a test command with required flags
 	cmd := NewRootCmd()
@@ -806,15 +798,7 @@ func Test_processHighlightFlag_func(t *testing.T) {
 func Test_bindFlags(t *testing.T) {
 	log := logger.GetLogger()
 
-	// Create a temporary directory for test config
-	tempDir := t.TempDir()
-	t.Setenv("HOME", tempDir)
-
-	configDir := filepath.Join(tempDir, ".config")
-
-	if err := os.MkdirAll(configDir, 0755); err != nil {
-		t.Fatalf("Failed to create config directory: %v", err)
-	}
+	setupTestHome(t)
 
 	// Create a test command with flags
 	cmd := &cobra.Command{Use: "test"}
@@ -1141,75 +1125,52 @@ func Test_parseHHMMOffset(t *testing.T) {
 	}
 }
 
-// Test_addLocalTimezone tests the addLocalTimezone function
-func Test_addLocalTimezone(t *testing.T) {
+// Test_displayedTimezones tests that displayedTimezones returns the displayed
+// timezones without changing the selected timezones.
+func Test_displayedTimezones(t *testing.T) {
 	t.Parallel()
 	log := logger.GetLogger()
+	local := time.Local.String()
 
 	tests := []struct {
-		name             string
-		initialTimezones []string
-		expectPrepend    bool
+		name     string
+		selected []string
+		want     []string
 	}{
 		{
-			name:             "adds local to empty list",
-			initialTimezones: []string{},
-			expectPrepend:    true,
+			name:     "adds local to empty list",
+			selected: []string{},
+			want:     []string{local},
 		},
 		{
-			name:             "adds local to existing list",
-			initialTimezones: []string{"UTC", "America/New_York"},
-			expectPrepend:    true,
+			name:     "prepends local to unselected list",
+			selected: []string{"UTC", "America/New_York"},
+			want:     []string{local, "UTC", "America/New_York"},
+		},
+		{
+			name:     "keeps selected local in its position",
+			selected: []string{"UTC", local},
+			want:     []string{"UTC", local},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			timezones := make([]string, len(tt.initialTimezones))
-			copy(timezones, tt.initialTimezones)
-			initialLen := len(timezones)
+			selected := slices.Clone(tt.selected)
 
-			err := addLocalTimezone(&timezones, log)
+			got, err := displayedTimezones(selected, log)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 
-			if tt.expectPrepend && len(timezones) != initialLen+1 {
-				t.Errorf("Expected timezone list to grow by 1, got %d", len(timezones)-initialLen)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("displayedTimezones() = %v, want %v", got, tt.want)
 			}
-
-			// Verify local timezone is at the start
-			if len(timezones) > 0 {
-				loc, _ := time.LoadLocation("Local")
-				if timezones[0] != loc.String() {
-					t.Errorf("Expected local timezone at start, got %s", timezones[0])
-				}
+			if !slices.Equal(selected, tt.selected) {
+				t.Errorf("selected timezones changed to %v, want %v", selected, tt.selected)
 			}
 		})
-	}
-}
-
-// Test_addLocalTimezone_alreadyPresent tests that addLocalTimezone doesn't duplicate
-func Test_addLocalTimezone_alreadyPresent(t *testing.T) {
-	t.Parallel()
-	log := logger.GetLogger()
-
-	loc, err := time.LoadLocation("Local")
-	if err != nil {
-		t.Fatalf("Failed to load local timezone: %v", err)
-	}
-
-	timezones := []string{loc.String(), "UTC"}
-	initialLen := len(timezones)
-
-	err = addLocalTimezone(&timezones, log)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if len(timezones) != initialLen {
-		t.Errorf("Expected timezone list to remain same length, got %d", len(timezones))
 	}
 }
 
@@ -1358,14 +1319,7 @@ func Test_saveUserPreferences(t *testing.T) {
 	log := logger.GetLogger()
 	v := viper.New()
 
-	// Create a temporary directory for test config
-	tempDir := t.TempDir()
-	t.Setenv("HOME", tempDir)
-
-	configDir := filepath.Join(tempDir, ".config")
-	if err := os.MkdirAll(configDir, 0755); err != nil {
-		t.Fatalf("Failed to create config directory: %v", err)
-	}
+	configDir := setupTestHome(t)
 
 	// Set config file
 	v.SetConfigFile(filepath.Join(configDir, ".timeBuddy.yaml"))
@@ -1444,14 +1398,7 @@ func Test_NewRootCmd_Args(t *testing.T) {
 
 // Test_NewRootCmd_RunE tests the RunE function of the root command
 func Test_NewRootCmd_RunE(t *testing.T) {
-	// Create a temporary directory for test config
-	tempDir := t.TempDir()
-	t.Setenv("HOME", tempDir)
-
-	configDir := filepath.Join(tempDir, ".config")
-	if err := os.MkdirAll(configDir, 0755); err != nil {
-		t.Fatalf("Failed to create config directory: %v", err)
-	}
+	setupTestHome(t)
 
 	tests := []struct {
 		name          string
@@ -1754,4 +1701,157 @@ func Test_printTimeTable_withCurrentDate(t *testing.T) {
 
 	// Test with twelve hour format
 	printTimeTable(zones, false, -1, true, date, log)
+}
+
+// setupTestHome points HOME at a new temporary directory and creates its
+// .config directory, returning the config directory path. APPDATA is pointed
+// at the same directory, so getConfigPath finds it on Windows too.
+func setupTestHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	configDir := filepath.Join(home, ".config")
+	t.Setenv("APPDATA", configDir)
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		t.Fatalf("failed to create config directory: %v", err)
+	}
+	return configDir
+}
+
+// runRootCapture runs a fresh root command with args against a temporary HOME
+// whose config file lists configTimezones (no config file when nil). It returns
+// the timezone names of the rendered rows, in order, and the saved timezones.
+func runRootCapture(t *testing.T, configTimezones []string, args ...string) (rows []string, saved []string) {
+	t.Helper()
+
+	configFile := filepath.Join(setupTestHome(t), ".timeBuddy.yaml")
+	if configTimezones != nil {
+		seed := viper.New()
+		seed.SetConfigFile(configFile)
+		seed.Set("timezone", configTimezones)
+		if err := seed.WriteConfig(); err != nil {
+			t.Fatalf("failed to seed config: %v", err)
+		}
+	}
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("failed to create pipe: %v", err)
+	}
+	stdout := os.Stdout
+	os.Stdout = writer
+	output := make(chan string)
+	go func() {
+		var sb strings.Builder
+		buf := make([]byte, 4096)
+		for {
+			n, readErr := reader.Read(buf)
+			sb.Write(buf[:n])
+			if readErr != nil {
+				break
+			}
+		}
+		output <- sb.String()
+	}()
+
+	cmd := NewRootCmd()
+	cmd.SetArgs(args)
+	execErr := cmd.Execute()
+
+	os.Stdout = stdout
+	if err := writer.Close(); err != nil {
+		t.Fatalf("failed to close pipe writer: %v", err)
+	}
+	out := <-output
+	if execErr != nil {
+		t.Fatalf("command failed: %v", execErr)
+	}
+
+	rowLabel := regexp.MustCompile(`([A-Za-z_]+(?:/[A-Za-z0-9_+-]+)*) \[`)
+	for _, m := range rowLabel.FindAllStringSubmatch(out, -1) {
+		rows = append(rows, m[1])
+	}
+
+	read := viper.New()
+	read.SetConfigFile(configFile)
+	if err := read.ReadInConfig(); err != nil {
+		t.Fatalf("failed to read saved config: %v", err)
+	}
+	return rows, read.GetStringSlice("timezone")
+}
+
+// Test_NewRootCmd_localTimezone checks that the local timezone is shown at
+// display time but never saved as a selected timezone.
+func Test_NewRootCmd_localTimezone(t *testing.T) {
+	local := time.Local.String()
+	const tokyo = "Asia/Tokyo"
+	if local == tokyo {
+		t.Skip("local timezone is Asia/Tokyo")
+	}
+	date := []string{"--date", "2024-06-15"}
+
+	tests := []struct {
+		name      string
+		config    []string
+		args      []string
+		wantRows  []string
+		wantSaved []string
+	}{
+		{
+			name:      "empty config with timezone flag saves only selected",
+			args:      []string{"-z", tokyo},
+			wantRows:  []string{local, tokyo},
+			wantSaved: []string{tokyo},
+		},
+		{
+			name:      "exclude-local hides unselected local",
+			config:    []string{tokyo},
+			args:      []string{"-x"},
+			wantRows:  []string{tokyo},
+			wantSaved: []string{tokyo},
+		},
+		{
+			name:      "no flags shows local first without saving it",
+			config:    []string{tokyo},
+			wantRows:  []string{local, tokyo},
+			wantSaved: []string{tokyo},
+		},
+		{
+			name:      "exclude-local=false shows local",
+			config:    []string{tokyo},
+			args:      []string{"-x=false"},
+			wantRows:  []string{local, tokyo},
+			wantSaved: []string{tokyo},
+		},
+		{
+			name:      "selected local keeps its position",
+			args:      []string{"-z", tokyo, "-z", local},
+			wantRows:  []string{tokyo, local},
+			wantSaved: []string{tokyo, local},
+		},
+		{
+			name:      "exclude-local does not hide selected local",
+			args:      []string{"-z", tokyo, "-z", local, "-x"},
+			wantRows:  []string{tokyo, local},
+			wantSaved: []string{tokyo, local},
+		},
+		{
+			name:      "existing config listing local is left as is",
+			config:    []string{tokyo, local},
+			wantRows:  []string{tokyo, local},
+			wantSaved: []string{tokyo, local},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rows, saved := runRootCapture(t, tt.config, append(slices.Clone(date), tt.args...)...)
+			if !slices.Equal(rows, tt.wantRows) {
+				t.Errorf("rows = %v, want %v", rows, tt.wantRows)
+			}
+			if !slices.Equal(saved, tt.wantSaved) {
+				t.Errorf("saved = %v, want %v", saved, tt.wantSaved)
+			}
+		})
+	}
 }

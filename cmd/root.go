@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -112,14 +113,6 @@ Learn More:
 			}
 		}
 
-		if !cmd.Flags().Changed("exclude-local") {
-			if err := addLocalTimezone(&timezones, log); err != nil {
-				return err
-			}
-		}
-
-		timezones = deduplicateSlice(timezones)
-		log.Debug().Strs("timezones", timezones).Msg("timezones after validation")
 		return nil
 	}
 
@@ -138,13 +131,26 @@ Learn More:
 			log.Debug().Str(k, fmt.Sprintf("%v", val)).Msg("viper setting")
 		}
 
+		timezones = deduplicateSlice(timezones)
 		saveUserPreferences(v, log, colorEnabled, twelveHourEnabled, timezones)
 
+		excludeLocal, err := cmd.Flags().GetBool("exclude-local")
+		if err != nil {
+			return fmt.Errorf("failed to read exclude-local flag: %w", err)
+		}
+		displayed := timezones
+		if !excludeLocal {
+			if displayed, err = displayedTimezones(timezones, log); err != nil {
+				return err
+			}
+		}
+		log.Debug().Strs("timezones", displayed).Msg("timezones to display")
+
 		if liveMode {
-			return runLiveMode(cmd, log, &timezones, &date, colorEnabled, twelveHourEnabled, &highlight)
+			return runLiveMode(cmd, log, &displayed, &date, colorEnabled, twelveHourEnabled, &highlight)
 		}
 
-		zones, err := processTimezones(timezones, date, log)
+		zones, err := processTimezones(displayed, date, log)
 		if err != nil {
 			return err
 		}
@@ -684,23 +690,23 @@ func deduplicateSlice(s []string) []string {
 	return result
 }
 
-// addLocalTimezone adds the local timezone to the timezones list if not present.
-func addLocalTimezone(timezones *[]string, log *zerolog.Logger) error {
+// displayedTimezones returns the timezones to display: the selected timezones,
+// preceded by the local timezone when it is not one of them. The selected
+// timezones are left unchanged, so the local timezone is never saved. RunE
+// skips it when --exclude-local is set.
+func displayedTimezones(selected []string, log *zerolog.Logger) ([]string, error) {
 	ltz, err := time.LoadLocation("Local")
 	if err != nil {
-		return fmt.Errorf("failed to load local timezone: %w", err)
+		return nil, fmt.Errorf("failed to load local timezone: %w", err)
 	}
 
-	for _, tz := range *timezones {
-		if tz == ltz.String() {
-			log.Debug().Str("localTimezone", ltz.String()).Msg("local timezone already in list")
-			return nil
-		}
+	if slices.Contains(selected, ltz.String()) {
+		log.Debug().Str("localTimezone", ltz.String()).Msg("local timezone already selected")
+		return selected, nil
 	}
 
-	log.Debug().Str("localTimezone", ltz.String()).Msg("adding local timezone to list")
-	*timezones = append([]string{ltz.String()}, *timezones...)
-	return nil
+	log.Debug().Str("localTimezone", ltz.String()).Msg("adding local timezone to display")
+	return append([]string{ltz.String()}, selected...), nil
 }
 
 // handleWizardMode runs the interactive timezone selector.
