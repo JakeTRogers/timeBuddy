@@ -25,7 +25,7 @@ The ordered list of timezones a user has chosen to see, remembered from one run 
 _Avoid_: Saved timezones, configured timezones, last used timezones
 
 **Local timezone**:
-The timezone of the machine timeBuddy runs on. Unless excluded, it is shown automatically: as the first row when it is not one of the selected timezones, and in its selected position when it is. Showing it automatically does not make it a selected timezone.
+The timezone of the machine timeBuddy runs on. When it is not one of the selected timezones, it is shown automatically as the first row, unless excluded. Showing it automatically does not make it a selected timezone. When it is one of the selected timezones, it is shown in its selected position like any other, and excluding it has no effect.
 _Avoid_: Home timezone, system timezone, default timezone
 
 ## The time table
