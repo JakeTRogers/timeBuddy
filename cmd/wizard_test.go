@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -8,7 +10,7 @@ import (
 
 func Test_buildTree(t *testing.T) {
 	selected := []string{"America/New_York", "Europe/London"}
-	tree, treeIndex := buildTree(timezonesAll, selected)
+	tree, treeIndex := buildTree(timezonesAll, selected, localZone{})
 
 	// Test that tree was built
 	if len(tree) == 0 {
@@ -41,7 +43,7 @@ func Test_buildTree(t *testing.T) {
 
 func Test_flattenTree(t *testing.T) {
 	selected := []string{}
-	tree, _ := buildTree(timezonesAll, selected)
+	tree, _ := buildTree(timezonesAll, selected, localZone{})
 
 	// Test with System area auto-expanded (first area is always System with Local)
 	flat := flattenTree(tree)
@@ -64,7 +66,7 @@ func Test_flattenTree(t *testing.T) {
 
 func Test_countSelectedInArea(t *testing.T) {
 	selected := []string{"America/New_York", "America/Chicago", "Europe/London"}
-	tree, _ := buildTree(timezonesAll, selected)
+	tree, _ := buildTree(timezonesAll, selected, localZone{})
 
 	// Find America area
 	var americaArea *treeNode
@@ -105,7 +107,7 @@ func Test_countSelectedInArea(t *testing.T) {
 
 func Test_initWizardModel(t *testing.T) {
 	timezones := []string{"America/New_York", "Europe/London"}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 
 	// Test that selected list is populated
 	if len(model.selected) != 2 {
@@ -143,7 +145,7 @@ func Test_initWizardModel(t *testing.T) {
 
 func Test_wizardModel_isInSelected(t *testing.T) {
 	timezones := []string{"America/New_York", "Europe/London"}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 
 	if !model.isInSelected("America/New_York") {
 		t.Error("America/New_York should be in selected")
@@ -160,7 +162,7 @@ func Test_wizardModel_isInSelected(t *testing.T) {
 
 func Test_wizardModel_updateSelectionState(t *testing.T) {
 	timezones := []string{"America/New_York"}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 
 	// Verify New_York is marked as selected in tree
 	found := false
@@ -198,7 +200,7 @@ func Test_wizardModel_updateSelectionState(t *testing.T) {
 
 func Test_wizardModel_removeFromSelected(t *testing.T) {
 	timezones := []string{"America/New_York", "Europe/London", "Asia/Tokyo"}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 
 	model.removeFromSelected("Europe/London")
 
@@ -272,7 +274,7 @@ func Test_flatTreeEntry_isArea(t *testing.T) {
 // Test_wizardModel_getNodeFromFlatIndex tests the getNodeFromFlatIndex method
 func Test_wizardModel_getNodeFromFlatIndex(t *testing.T) {
 	selected := []string{"America/New_York"}
-	model := initWizardModel(selected)
+	model := initWizardModel(selected, localZone{})
 
 	// Expand first area to get more flat entries
 	model.tree[0].expanded = true
@@ -333,7 +335,7 @@ func Test_wizardModel_getNodeFromFlatIndex(t *testing.T) {
 // Test_wizardModel_moveCursorUp tests cursor movement
 func Test_wizardModel_moveCursorUp(t *testing.T) {
 	timezones := []string{}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 
 	// Start at position 2
 	model.treeCursor = 2
@@ -359,7 +361,7 @@ func Test_wizardModel_moveCursorUp(t *testing.T) {
 // Test_wizardModel_moveCursorDown tests cursor movement
 func Test_wizardModel_moveCursorDown(t *testing.T) {
 	timezones := []string{}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 
 	initialCursor := model.treeCursor
 	model.moveCursorDown()
@@ -381,7 +383,7 @@ func Test_wizardModel_moveCursorDown(t *testing.T) {
 // Test_wizardModel_moveSelectedUp tests selected item movement
 func Test_wizardModel_moveSelectedUp(t *testing.T) {
 	timezones := []string{"America/New_York", "Europe/London", "Asia/Tokyo"}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 	model.focusedPane = selectedPane
 
 	// Start at second item
@@ -402,7 +404,7 @@ func Test_wizardModel_moveSelectedUp(t *testing.T) {
 // Test_wizardModel_moveSelectedDown tests selected item movement
 func Test_wizardModel_moveSelectedDown(t *testing.T) {
 	timezones := []string{"America/New_York", "Europe/London", "Asia/Tokyo"}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 	model.focusedPane = selectedPane
 
 	// Start at first item
@@ -426,7 +428,7 @@ func Test_wizardModel_moveSelectedDown(t *testing.T) {
 // Test_wizardModel_toggleExpand tests the toggleExpand function
 func Test_wizardModel_toggleExpand(t *testing.T) {
 	timezones := []string{}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 
 	// Find an area node
 	var areaIndex int
@@ -449,7 +451,7 @@ func Test_wizardModel_toggleExpand(t *testing.T) {
 // Test_wizardModel_enterSearchMode tests entering search mode
 func Test_wizardModel_enterSearchMode(t *testing.T) {
 	timezones := []string{}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 
 	if model.searchMode {
 		t.Error("Should not start in search mode")
@@ -465,7 +467,7 @@ func Test_wizardModel_enterSearchMode(t *testing.T) {
 // Test_wizardModel_exitSearchMode tests exiting search mode
 func Test_wizardModel_exitSearchMode(t *testing.T) {
 	timezones := []string{}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 
 	model.enterSearchMode()
 	model.searchQuery = "test"
@@ -487,7 +489,7 @@ func Test_wizardModel_exitSearchMode(t *testing.T) {
 // Test_wizardModel_performSearch tests the search functionality
 func Test_wizardModel_performSearch(t *testing.T) {
 	timezones := []string{}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 
 	model.searchQuery = "New_York"
 	model.performSearch()
@@ -512,7 +514,7 @@ func Test_wizardModel_performSearch(t *testing.T) {
 // Test_wizardModel_performSearch_caseInsensitive tests case-insensitive search
 func Test_wizardModel_performSearch_caseInsensitive(t *testing.T) {
 	timezones := []string{}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 
 	model.searchQuery = "new_york"
 	model.performSearch()
@@ -524,7 +526,7 @@ func Test_wizardModel_performSearch_caseInsensitive(t *testing.T) {
 
 // Test_wizardModel_highlightMatch tests the highlightMatch method
 func Test_wizardModel_highlightMatch(t *testing.T) {
-	model := initWizardModel([]string{})
+	model := initWizardModel([]string{}, localZone{})
 
 	tests := []struct {
 		name  string
@@ -563,7 +565,7 @@ func Test_wizardModel_highlightMatch(t *testing.T) {
 // Test_wizardModel_removeSelected tests removing from selected list
 func Test_wizardModel_removeSelected(t *testing.T) {
 	timezones := []string{"America/New_York", "Europe/London"}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 	model.focusedPane = selectedPane
 	model.selectedCursor = 0
 
@@ -577,7 +579,7 @@ func Test_wizardModel_removeSelected(t *testing.T) {
 // Test_wizardModel_toggleSelection tests toggling timezone selection
 func Test_wizardModel_toggleSelection(t *testing.T) {
 	timezones := []string{}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 
 	// Find a non-area node (timezone) by expanding first area
 	model.tree[0].expanded = true
@@ -612,7 +614,7 @@ func Test_wizardModel_toggleSelection(t *testing.T) {
 // Test_wizardModel_toggleSelection_inSelectedPane tests toggling when focused on selected pane
 func Test_wizardModel_toggleSelection_inSelectedPane(t *testing.T) {
 	timezones := []string{"America/New_York", "Europe/London"}
-	model := initWizardModel(timezones)
+	model := initWizardModel(timezones, localZone{})
 	model.focusedPane = selectedPane
 	model.selectedCursor = 0
 
@@ -627,7 +629,7 @@ func Test_wizardModel_toggleSelection_inSelectedPane(t *testing.T) {
 // Test_wizardModel_toggleSelection_areaNode tests toggling an entire area
 func Test_wizardModel_toggleSelection_areaNode(t *testing.T) {
 	// Start with all timezones from first area selected
-	model := initWizardModel([]string{})
+	model := initWizardModel([]string{}, localZone{})
 
 	// Find first non-System area (since System only has Local)
 	var areaIndex int
@@ -674,7 +676,7 @@ func Test_wizardModel_toggleSelection_areaNode(t *testing.T) {
 
 // Test_wizardModel_toggleSelection_nilNode tests toggle with invalid cursor
 func Test_wizardModel_toggleSelection_nilNode(t *testing.T) {
-	model := initWizardModel([]string{})
+	model := initWizardModel([]string{}, localZone{})
 	model.treeCursor = -1
 
 	// Should not panic
@@ -683,7 +685,7 @@ func Test_wizardModel_toggleSelection_nilNode(t *testing.T) {
 
 // Test_wizardModel_moveCursorUp_selectedPane tests cursor up in selected pane
 func Test_wizardModel_moveCursorUp_selectedPane(t *testing.T) {
-	model := initWizardModel([]string{"America/New_York", "Europe/London"})
+	model := initWizardModel([]string{"America/New_York", "Europe/London"}, localZone{})
 	model.focusedPane = selectedPane
 	model.selectedCursor = 1
 
@@ -702,7 +704,7 @@ func Test_wizardModel_moveCursorUp_selectedPane(t *testing.T) {
 
 // Test_wizardModel_moveCursorDown_selectedPane tests cursor down in selected pane
 func Test_wizardModel_moveCursorDown_selectedPane(t *testing.T) {
-	model := initWizardModel([]string{"America/New_York", "Europe/London"})
+	model := initWizardModel([]string{"America/New_York", "Europe/London"}, localZone{})
 	model.focusedPane = selectedPane
 	model.selectedCursor = 0
 
@@ -721,7 +723,7 @@ func Test_wizardModel_moveCursorDown_selectedPane(t *testing.T) {
 
 // Test_wizardModel_removeSelected_empty tests removing from empty selected
 func Test_wizardModel_removeSelected_empty(t *testing.T) {
-	model := initWizardModel([]string{})
+	model := initWizardModel([]string{}, localZone{})
 	model.focusedPane = selectedPane
 
 	// Should not panic
@@ -734,7 +736,7 @@ func Test_wizardModel_removeSelected_empty(t *testing.T) {
 
 // Test_wizardModel_removeSelected_cursorAdjustment tests cursor adjusts after remove
 func Test_wizardModel_removeSelected_cursorAdjustment(t *testing.T) {
-	model := initWizardModel([]string{"A", "B", "C"})
+	model := initWizardModel([]string{"A", "B", "C"}, localZone{})
 	model.focusedPane = selectedPane
 	model.selectedCursor = 2 // Last item
 
@@ -748,7 +750,7 @@ func Test_wizardModel_removeSelected_cursorAdjustment(t *testing.T) {
 
 // Test_wizardModel_toggleExpand_nonArea tests toggleExpand on non-area node
 func Test_wizardModel_toggleExpand_nonArea(t *testing.T) {
-	model := initWizardModel([]string{})
+	model := initWizardModel([]string{}, localZone{})
 
 	// Expand first area to get child nodes
 	model.tree[0].expanded = true
@@ -776,7 +778,7 @@ func Test_wizardModel_toggleExpand_nonArea(t *testing.T) {
 
 // Test_wizardModel_toggleExpand_nilNode tests toggleExpand with invalid cursor
 func Test_wizardModel_toggleExpand_nilNode(t *testing.T) {
-	model := initWizardModel([]string{})
+	model := initWizardModel([]string{}, localZone{})
 	model.treeCursor = -1
 
 	// Should not panic
@@ -785,7 +787,7 @@ func Test_wizardModel_toggleExpand_nilNode(t *testing.T) {
 
 // Test_wizardModel_exitSearchMode_keepLocation tests exitSearchMode with keepExpansion=true
 func Test_wizardModel_exitSearchMode_keepExpansion(t *testing.T) {
-	model := initWizardModel([]string{})
+	model := initWizardModel([]string{}, localZone{})
 	model.enterSearchMode()
 
 	// Expand America during search
@@ -816,7 +818,7 @@ func Test_wizardModel_exitSearchMode_keepExpansion(t *testing.T) {
 
 // Test_wizardModel_performSearch_empty tests search with no results
 func Test_wizardModel_performSearch_empty(t *testing.T) {
-	model := initWizardModel([]string{})
+	model := initWizardModel([]string{}, localZone{})
 	model.searchQuery = "xyznonexistent123"
 
 	model.performSearch()
@@ -828,7 +830,7 @@ func Test_wizardModel_performSearch_empty(t *testing.T) {
 
 // Test_wizardModel_moveSelectedUp_swapsItems tests that moveSelectedUp swaps items correctly
 func Test_wizardModel_moveSelectedUp_swapsItems(t *testing.T) {
-	model := initWizardModel([]string{"A", "B", "C"})
+	model := initWizardModel([]string{"A", "B", "C"}, localZone{})
 	model.focusedPane = selectedPane
 	model.selectedCursor = 2
 
@@ -841,7 +843,7 @@ func Test_wizardModel_moveSelectedUp_swapsItems(t *testing.T) {
 
 // Test_wizardModel_moveSelectedDown_swapsItems tests that moveSelectedDown swaps items correctly
 func Test_wizardModel_moveSelectedDown_swapsItems(t *testing.T) {
-	model := initWizardModel([]string{"A", "B", "C"})
+	model := initWizardModel([]string{"A", "B", "C"}, localZone{})
 	model.focusedPane = selectedPane
 	model.selectedCursor = 0
 
@@ -912,7 +914,7 @@ func Test_wizardModel_View(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			model := initWizardModel([]string{})
+			model := initWizardModel([]string{}, localZone{})
 			model.width = 120
 			model.height = 40
 			tt.setupFunc(&model)
@@ -928,7 +930,7 @@ func Test_wizardModel_View(t *testing.T) {
 
 // Test_wizardModel_Init tests the Init method
 func Test_wizardModel_Init(t *testing.T) {
-	model := initWizardModel([]string{})
+	model := initWizardModel([]string{}, localZone{})
 	cmd := model.Init()
 	if cmd != nil {
 		t.Error("Init should return nil")
@@ -937,7 +939,7 @@ func Test_wizardModel_Init(t *testing.T) {
 
 // Test_wizardModel_Update_windowSize tests Update handles window size messages
 func Test_wizardModel_Update_windowSize(t *testing.T) {
-	model := initWizardModel([]string{})
+	model := initWizardModel([]string{}, localZone{})
 
 	newModel, cmd := model.Update(tea.WindowSizeMsg{Width: 100, Height: 50})
 
@@ -1075,7 +1077,7 @@ func Test_wizardModel_Update_keyMessages(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			model := initWizardModel([]string{})
+			model := initWizardModel([]string{}, localZone{})
 			if tt.setupFunc != nil {
 				tt.setupFunc(&model)
 			}
@@ -1153,7 +1155,7 @@ func Test_wizardModel_Update_shiftKeys(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			model := initWizardModel([]string{})
+			model := initWizardModel([]string{}, localZone{})
 			if tt.setupFunc != nil {
 				tt.setupFunc(&model)
 			}
@@ -1287,7 +1289,7 @@ func Test_wizardModel_handleSearchInput(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			model := initWizardModel([]string{})
+			model := initWizardModel([]string{}, localZone{})
 			if tt.setupFunc != nil {
 				tt.setupFunc(&model)
 			}
@@ -1312,7 +1314,7 @@ func Test_wizardModel_renderSelectedPane(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			model := initWizardModel(tt.selected)
+			model := initWizardModel(tt.selected, localZone{})
 			model.width = 120
 			model.height = 40
 
@@ -1354,7 +1356,7 @@ func Test_wizardModel_renderAvailablePane(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			model := initWizardModel([]string{})
+			model := initWizardModel([]string{}, localZone{})
 			model.width = 120
 			model.height = 40
 			tt.setupFunc(&model)
@@ -1370,7 +1372,7 @@ func Test_wizardModel_renderAvailablePane(t *testing.T) {
 
 // Test_wizardModel_renderSearchResults tests the renderSearchResults method
 func Test_wizardModel_renderSearchResults(t *testing.T) {
-	model := initWizardModel([]string{})
+	model := initWizardModel([]string{}, localZone{})
 	model.searchMode = true
 	model.searchQuery = "New"
 	model.performSearch()
@@ -1386,7 +1388,7 @@ func Test_wizardModel_renderSearchResults(t *testing.T) {
 
 // Test_wizardModel_renderTreeNode tests the renderTreeNode method
 func Test_wizardModel_renderTreeNode(t *testing.T) {
-	model := initWizardModel([]string{"America/New_York"})
+	model := initWizardModel([]string{"America/New_York"}, localZone{})
 	model.width = 120
 	model.height = 40
 
@@ -1425,7 +1427,7 @@ func Test_wizardModel_renderTreeNode(t *testing.T) {
 
 // Test_wizardModel_renderTreeNode_selected tests renderTreeNode with selected nodes
 func Test_wizardModel_renderTreeNode_selected(t *testing.T) {
-	model := initWizardModel([]string{"Test/TestNode"})
+	model := initWizardModel([]string{"Test/TestNode"}, localZone{})
 
 	node := &treeNode{
 		name:       "TestNode",
@@ -1442,7 +1444,7 @@ func Test_wizardModel_renderTreeNode_selected(t *testing.T) {
 
 // Test_wizardModel_renderTreeNode_expanded tests renderTreeNode with expanded area
 func Test_wizardModel_renderTreeNode_expanded(t *testing.T) {
-	model := initWizardModel([]string{"America/New_York"})
+	model := initWizardModel([]string{"America/New_York"}, localZone{})
 
 	node := &treeNode{
 		name:     "America",
@@ -1475,7 +1477,7 @@ func Test_wizardModel_renderHelp(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			model := initWizardModel([]string{})
+			model := initWizardModel([]string{}, localZone{})
 			model.searchMode = tt.searchMode
 			model.focusedPane = tt.pane
 
@@ -1490,7 +1492,7 @@ func Test_wizardModel_renderHelp(t *testing.T) {
 
 // Test_wizardModel_exitSearchMode_restoresExpansion tests that exitSearchMode restores expansion state
 func Test_wizardModel_exitSearchMode_restoresExpansion(t *testing.T) {
-	model := initWizardModel([]string{})
+	model := initWizardModel([]string{}, localZone{})
 
 	// Note the initial expansion state
 	var initiallyExpanded bool
@@ -1525,5 +1527,87 @@ func Test_wizardModel_exitSearchMode_restoresExpansion(t *testing.T) {
 
 	if afterExpanded != initiallyExpanded {
 		t.Errorf("Expected America expanded=%v after restore, got %v", initiallyExpanded, afterExpanded)
+	}
+}
+
+// Test_initWizardModel_localAlias checks that the Local alias entry shows the
+// local timezone's resolved name, and that choosing it still selects Local.
+func Test_initWizardModel_localAlias(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		localName string
+		wantLabel string
+	}{
+		{name: "resolved", localName: "Etc/UTC", wantLabel: "[ ] Local (Etc/UTC)"},
+		{name: "unresolved", localName: "", wantLabel: "[ ] Local\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			model := initWizardModel([]string{}, localZone{name: tt.localName})
+
+			pane := model.renderAvailablePane(60, 30)
+			if !strings.Contains(pane, tt.wantLabel) {
+				t.Errorf("available pane does not contain %q:\n%s", tt.wantLabel, pane)
+			}
+
+			model.treeCursor = 1 // the Local alias entry, first in the expanded System area
+			updated, _ := model.Update(tea.KeyMsg{Type: tea.KeySpace})
+			m := updated.(wizardModel)
+			if len(m.selected) != 1 || m.selected[0] != "Local" {
+				t.Errorf("selected = %v, want [Local]", m.selected)
+			}
+			if !m.tree[0].children[0].isSelected {
+				t.Error("Local alias entry is not marked selected")
+			}
+		})
+	}
+}
+
+// Test_wizardModel_performSearch_localAlias checks that search results show
+// the Local alias entry with the local timezone's resolved name, that
+// searching for that name finds the entry, and that choosing it selects Local.
+func Test_wizardModel_performSearch_localAlias(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		localName string
+		query     string
+		wantLabel string
+	}{
+		{name: "resolved name finds alias", localName: "Etc/UTC", query: "etc/utc", wantLabel: "Local (Etc/UTC)"},
+		{name: "alias shows resolved name", localName: "Etc/UTC", query: "local", wantLabel: "Local (Etc/UTC)"},
+		{name: "unresolved alias shows Local", localName: "", query: "local", wantLabel: "Local"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			model := initWizardModel([]string{}, localZone{name: tt.localName})
+			model.enterSearchMode()
+			model.searchQuery = tt.query
+			model.performSearch()
+
+			cursor := slices.IndexFunc(model.searchResults, func(m searchMatch) bool { return m.fullPath == "Local" })
+			if cursor == -1 {
+				t.Fatalf("search %q did not find the Local alias entry: %+v", tt.query, model.searchResults)
+			}
+
+			results := model.renderSearchResults(60, len(model.searchResults)+2)
+			if !strings.Contains(results, "[ ] "+tt.wantLabel+"\n") {
+				t.Errorf("search results do not show %q:\n%s", tt.wantLabel, results)
+			}
+
+			model.searchCursor = cursor
+			updated, _ := model.Update(tea.KeyMsg{Type: tea.KeySpace})
+			m := updated.(wizardModel)
+			if !slices.Equal(m.selected, []string{"Local"}) {
+				t.Errorf("selected = %v, want [Local]", m.selected)
+			}
+		})
 	}
 }

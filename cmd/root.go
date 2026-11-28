@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -30,13 +31,11 @@ import (
 const replaceHyphenWithCamelCase = false
 
 // timezoneDetail holds timezone information for display.
+// Its UTC offset is read per hour column from hours, since it can change during the display date.
 type timezoneDetail struct {
-	name           string
-	abbreviation   string
-	currentTime    time.Time
-	offsetMinutes  int
-	halfHourOffset bool
-	hours          []time.Time
+	name        string
+	currentTime time.Time
+	hours       []time.Time
 }
 
 // timezoneDetails is a slice of timezoneDetail for table rendering.
@@ -45,6 +44,11 @@ type timezoneDetails []timezoneDetail
 // NewRootCmd creates and returns a new root command with all flags and subcommands configured.
 // Each call returns a fresh instance for test isolation.
 func NewRootCmd() *cobra.Command {
+	return newRootCmd(localTimezone)
+}
+
+// newRootCmd creates the root command, identifying the local timezone with resolveLocal.
+func newRootCmd(resolveLocal func() localZone) *cobra.Command {
 	// Flag variables local to this command instance
 	var (
 		colorEnabled      bool
@@ -60,7 +64,7 @@ func NewRootCmd() *cobra.Command {
 
 	rootCmd := &cobra.Command{
 		Use:     "timeBuddy",
-		Version: "v2.0.8",
+		Version: "v2.0.9",
 		Short:   "CLI version of World Time Buddy",
 		Long: `timeBuddy is a Command Line Interface (CLI) tool designed to display the current time across multiple time zones. This
 tool is particularly useful for scheduling meetings with participants in various time zones. By default, timeBuddy
@@ -114,14 +118,6 @@ Learn More:
 			}
 		}
 
-		if !cmd.Flags().Changed("exclude-local") {
-			if err := addLocalTimezone(&timezones, log); err != nil {
-				return err
-			}
-		}
-
-		timezones = deduplicateSlice(timezones)
-		log.Debug().Strs("timezones", timezones).Msg("timezones after validation")
 		return nil
 	}
 
@@ -132,21 +128,30 @@ Learn More:
 
 	// runRoot executes the main timeBuddy command logic.
 	runRoot := func(cmd *cobra.Command, args []string) error {
+		local := resolveLocal()
 		if wizardMode, _ := cmd.Flags().GetBool("wizard"); wizardMode {
-			return handleWizardMode(v, log, &timezones)
+			return handleWizardMode(v, log, local, &timezones)
 		}
 
 		for k, val := range v.AllSettings() {
 			log.Debug().Str(k, fmt.Sprintf("%v", val)).Msg("viper setting")
 		}
 
+		timezones = deduplicateSlice(timezones)
 		saveUserPreferences(v, log, colorEnabled, twelveHourEnabled, timezones)
 
+		excludeLocal, err := cmd.Flags().GetBool("exclude-local")
+		if err != nil {
+			return fmt.Errorf("failed to read exclude-local flag: %w", err)
+		}
+		displayed := displayedTimezones(timezones, local, excludeLocal, log)
+		log.Debug().Strs("timezones", displayed).Msg("timezones to display")
+
 		if liveMode {
-			return runLiveMode(cmd, log, &timezones, &date, colorEnabled, twelveHourEnabled, &highlight)
+			return runLiveMode(cmd, log, &displayed, local, &date, colorEnabled, twelveHourEnabled, &highlight)
 		}
 
-		zones, err := processTimezones(timezones, date, log)
+		zones, err := processTimezones(displayed, local, date, log)
 		if err != nil {
 			return err
 		}
@@ -194,7 +199,7 @@ Learn More:
 
 	// Add subcommands
 	rootCmd.AddCommand(NewListCmd())
-	rootCmd.AddCommand(NewWizardCmd(v))
+	rootCmd.AddCommand(newWizardCmd(v, resolveLocal))
 
 	return rootCmd
 }
@@ -290,7 +295,7 @@ func bindFlags(cmd *cobra.Command, v *viper.Viper, log *zerolog.Logger) {
 }
 
 // getZoneInfo returns timezone details for the given timezone and date.
-// It validates the timezone and date, then computes offset and hours.
+// It validates the timezone and date, then computes the hours of the display date.
 func getZoneInfo(timezone string, date string, log *zerolog.Logger) (timezoneDetail, error) {
 	log.Trace().Str("timezone", timezone).Str("date", date).Msg("getting zone info")
 
@@ -314,23 +319,17 @@ func getZoneInfo(timezone string, date string, log *zerolog.Logger) (timezoneDet
 		zone.currentTime = time.Date(parsedDate.Year(), parsedDate.Month(), parsedDate.Day(), 0, 0, 0, 0, loc)
 	}
 
-	var offsetSeconds int
-	zone.abbreviation, offsetSeconds = zone.currentTime.In(loc).Zone()
-	zone.offsetMinutes = offsetSeconds / 60
-	zone.halfHourOffset = zone.offsetMinutes%60 != 0
-
-	log.Debug().
-		Str("timezone", zone.name).
-		Str("abbreviation", zone.abbreviation).
-		Str("currentTime", zone.currentTime.String()).
-		Int("offsetMinutes", zone.offsetMinutes).
-		Msg("zone info computed")
-
 	hours, err := getHours(date, loc, log)
 	if err != nil {
 		return timezoneDetail{}, fmt.Errorf("failed to get hours for timezone %q: %w", timezone, err)
 	}
 	zone.hours = hours
+
+	log.Debug().
+		Str("timezone", zone.name).
+		Str("currentTime", zone.currentTime.String()).
+		Str("utcOffsets", formatUTCOffsets(zone)).
+		Msg("zone info computed")
 
 	return zone, nil
 }
@@ -387,10 +386,34 @@ func formatHours(z timezoneDetail, twelveHourEnabled bool) []any {
 	return hours
 }
 
-// formatOffset formats the UTC offset as a string with sign (e.g., "+5", "-8", "+5:30").
-func formatOffset(z timezoneDetail) string {
+// utcOffset is the abbreviation and UTC offset a timezone has at one moment.
+type utcOffset struct {
+	abbreviation  string
+	offsetMinutes int
+}
+
+// utcOffsetAt returns the abbreviation and UTC offset the timezone has in the given hour column.
+func (z timezoneDetail) utcOffsetAt(column int) utcOffset {
+	abbreviation, offsetSeconds := z.hours[column].Zone()
+	return utcOffset{abbreviation: abbreviation, offsetMinutes: offsetSeconds / 60}
+}
+
+// utcOffsets returns each distinct abbreviation and UTC offset the timezone has across
+// its hour columns, in the order they occur.
+func (z timezoneDetail) utcOffsets() []utcOffset {
+	var result []utcOffset
+	for i := range z.hours {
+		o := z.utcOffsetAt(i)
+		if len(result) == 0 || result[len(result)-1] != o {
+			result = append(result, o)
+		}
+	}
+	return result
+}
+
+// formatOffset formats a UTC offset in minutes as a string with sign (e.g., "+5", "-8", "+5:30").
+func formatOffset(offsetMinutes int) string {
 	sign := "+"
-	offsetMinutes := z.offsetMinutes
 	if offsetMinutes < 0 {
 		sign = "-"
 		offsetMinutes = -offsetMinutes
@@ -405,13 +428,27 @@ func formatOffset(z timezoneDetail) string {
 	return fmt.Sprintf("%s%d:%02d", sign, hours, minutes)
 }
 
-// formatRowLabel creates the label for a timezone row in the table.
-// Shows timezone name, abbreviation, and offset. For current date, also shows time.
-func formatRowLabel(z timezoneDetail, date, offset string) string {
-	if date != time.Now().Format(time.DateOnly) {
-		return fmt.Sprintf("%s [%s,%s]", z.name, z.abbreviation, offset)
+// formatUTCOffsets lists each abbreviation and UTC offset the timezone has during the
+// display date, in the order they occur (e.g., "EDT,-4 → EST,-5").
+func formatUTCOffsets(z timezoneDetail) string {
+	utcOffsets := z.utcOffsets()
+	parts := make([]string, len(utcOffsets))
+	for i, o := range utcOffsets {
+		parts[i] = o.abbreviation + "," + formatOffset(o.offsetMinutes)
 	}
-	return fmt.Sprintf("%s [%s,%s]\n%s", z.name, z.abbreviation, offset, z.currentTime.Format("Monday, Jan 2 3:04PM"))
+	return strings.Join(parts, " → ")
+}
+
+// formatRowLabel creates the label for a timezone row in the table.
+// Shows timezone name and its abbreviations and UTC offsets during the display date.
+// For the current date, also shows the current local time.
+func formatRowLabel(z timezoneDetail, date string) string {
+	label := fmt.Sprintf("%s [%s]", z.name, formatUTCOffsets(z))
+
+	if date != time.Now().Format(time.DateOnly) {
+		return label
+	}
+	return label + "\n" + z.currentTime.Format("Monday, Jan 2 3:04PM")
 }
 
 // parseOffset parses a highlight string like "hour+offset" or "hour-offset".
@@ -554,11 +591,6 @@ func parseHighlightFlag(highlight string, zones timezoneDetails) (int, error) {
 		return -1, fmt.Errorf("hour must be between 0 and 23")
 	}
 
-	// Validate offset exists in configured timezones
-	if !hasTimezoneWithOffset(zones, offsetMinutes) {
-		return -1, fmt.Errorf("no configured timezone with UTC offset of %+d minutes", offsetMinutes)
-	}
-
 	highlightMinutesUTC := ((hour * 60) - offsetMinutes) % (24 * 60)
 	if highlightMinutesUTC < 0 {
 		highlightMinutesUTC += 24 * 60
@@ -567,13 +599,18 @@ func parseHighlightFlag(highlight string, zones timezoneDetails) (int, error) {
 	// Round to the nearest hour column
 	roundedHour := int(math.Round(float64(highlightMinutesUTC)/60.0)) % 24
 
+	// Validate a displayed timezone has the offset in that column
+	if !hasTimezoneWithOffset(zones, roundedHour, offsetMinutes) {
+		return -1, fmt.Errorf("no displayed timezone with UTC offset of %+d minutes", offsetMinutes)
+	}
+
 	return roundedHour, nil
 }
 
-// hasTimezoneWithOffset checks if any configured timezone has the given offset.
-func hasTimezoneWithOffset(zones timezoneDetails, offsetMinutes int) bool {
+// hasTimezoneWithOffset checks if any displayed timezone has the given UTC offset in the given hour column.
+func hasTimezoneWithOffset(zones timezoneDetails, column int, offsetMinutes int) bool {
 	for _, z := range zones {
-		if z.offsetMinutes == offsetMinutes {
+		if z.utcOffsetAt(column).offsetMinutes == offsetMinutes {
 			return true
 		}
 	}
@@ -613,8 +650,7 @@ func printTimeTable(zones timezoneDetails, colorEnabled bool, highlightHour int,
 
 	for _, z := range zones {
 		hours := formatHours(z, twelveHourEnabled)
-		offset := formatOffset(z)
-		rowLabel := formatRowLabel(z, date, offset)
+		rowLabel := formatRowLabel(z, date)
 		row := append([]any{rowLabel}, hours...)
 		t.AppendRow(row)
 	}
@@ -655,30 +691,39 @@ func deduplicateSlice(s []string) []string {
 	return result
 }
 
-// addLocalTimezone adds the local timezone to the timezones list if not present.
-func addLocalTimezone(timezones *[]string, log *zerolog.Logger) error {
-	ltz, err := time.LoadLocation("Local")
-	if err != nil {
-		return fmt.Errorf("failed to load local timezone: %w", err)
+// displayedTimezones returns the timezones to display: the selected timezones,
+// preceded by the Local alias when the local timezone is not one of them. When
+// the selected timezones name the local timezone more than once, only the first
+// is kept. excludeLocal (--exclude-local) stops an unselected local timezone
+// being added. The selected timezones are left unchanged, so the local
+// timezone is never saved.
+func displayedTimezones(selected []string, local localZone, excludeLocal bool, log *zerolog.Logger) []string {
+	first := slices.IndexFunc(selected, local.isNamedBy)
+	if first == -1 && excludeLocal {
+		log.Debug().Msg("local timezone excluded from display")
+		return selected
+	}
+	if first == -1 {
+		log.Debug().Str("localTimezone", local.name).Msg("adding local timezone to display")
+		return append([]string{localAlias}, selected...)
 	}
 
-	for _, tz := range *timezones {
-		if tz == ltz.String() {
-			log.Debug().Str("localTimezone", ltz.String()).Msg("local timezone already in list")
-			return nil
+	log.Debug().Str("localTimezone", local.name).Int("position", first).Msg("local timezone already selected")
+	displayed := make([]string, 0, len(selected))
+	for i, tz := range selected {
+		if i != first && local.isNamedBy(tz) {
+			continue
 		}
+		displayed = append(displayed, tz)
 	}
-
-	log.Debug().Str("localTimezone", ltz.String()).Msg("adding local timezone to list")
-	*timezones = append([]string{ltz.String()}, *timezones...)
-	return nil
+	return displayed
 }
 
 // handleWizardMode runs the interactive timezone selector.
-func handleWizardMode(v *viper.Viper, log *zerolog.Logger, timezones *[]string) error {
+func handleWizardMode(v *viper.Viper, log *zerolog.Logger, local localZone, timezones *[]string) error {
 	log.Info().Msg("launching interactive timezone wizard")
 
-	selected, err := runWizard(v, log)
+	selected, err := runWizard(v, log, local)
 	if err != nil {
 		return fmt.Errorf("wizard failed: %w", err)
 	}
@@ -704,7 +749,7 @@ func clearScreen() {
 }
 
 // runLiveMode continuously refreshes the time table at the configured interval.
-func runLiveMode(cmd *cobra.Command, log *zerolog.Logger, timezones *[]string, date *string, colorEnabled, twelveHourEnabled bool, highlight *string) error {
+func runLiveMode(cmd *cobra.Command, log *zerolog.Logger, timezones *[]string, local localZone, date *string, colorEnabled, twelveHourEnabled bool, highlight *string) error {
 	liveInterval, _ := cmd.Flags().GetInt("interval")
 	log.Info().Int("interval", liveInterval).Msg("starting live mode")
 
@@ -714,7 +759,7 @@ func runLiveMode(cmd *cobra.Command, log *zerolog.Logger, timezones *[]string, d
 	ticker := time.NewTicker(time.Duration(liveInterval) * time.Second)
 	defer ticker.Stop()
 
-	if err := renderTimeTable(cmd, log, *timezones, *date, colorEnabled, twelveHourEnabled, *highlight); err != nil {
+	if err := renderTimeTable(cmd, log, *timezones, local, *date, colorEnabled, twelveHourEnabled, *highlight); err != nil {
 		return err
 	}
 
@@ -728,7 +773,7 @@ func runLiveMode(cmd *cobra.Command, log *zerolog.Logger, timezones *[]string, d
 			return nil
 		case <-ticker.C:
 			clearScreen()
-			if err := renderTimeTable(cmd, log, *timezones, *date, colorEnabled, twelveHourEnabled, *highlight); err != nil {
+			if err := renderTimeTable(cmd, log, *timezones, local, *date, colorEnabled, twelveHourEnabled, *highlight); err != nil {
 				log.Error().Err(err).Msg("failed to render time table")
 			}
 			fmt.Println("\nLive mode active. Press Ctrl+C to exit.")
@@ -737,8 +782,8 @@ func runLiveMode(cmd *cobra.Command, log *zerolog.Logger, timezones *[]string, d
 }
 
 // renderTimeTable processes timezones and renders the table.
-func renderTimeTable(cmd *cobra.Command, log *zerolog.Logger, timezones []string, date string, colorEnabled, twelveHourEnabled bool, highlight string) error {
-	zones, err := processTimezones(timezones, date, log)
+func renderTimeTable(cmd *cobra.Command, log *zerolog.Logger, timezones []string, local localZone, date string, colorEnabled, twelveHourEnabled bool, highlight string) error {
+	zones, err := processTimezones(timezones, local, date, log)
 	if err != nil {
 		return err
 	}
@@ -777,8 +822,9 @@ func saveUserPreferences(v *viper.Viper, log *zerolog.Logger, colorEnabled, twel
 	}
 }
 
-// processTimezones collects timezone information for all configured timezones.
-func processTimezones(timezones []string, date string, log *zerolog.Logger) (timezoneDetails, error) {
+// processTimezones collects timezone information for all displayed timezones.
+// The Local alias keeps the local clock and is shown under its row name.
+func processTimezones(timezones []string, local localZone, date string, log *zerolog.Logger) (timezoneDetails, error) {
 	log.Debug().Int("count", len(timezones)).Msg("processing timezones")
 
 	zones := make(timezoneDetails, 0, len(timezones))
@@ -787,6 +833,7 @@ func processTimezones(timezones []string, date string, log *zerolog.Logger) (tim
 		if err != nil {
 			return nil, fmt.Errorf("failed to process timezone %q: %w", tz, err)
 		}
+		zone.name = local.rowName(tz)
 		zones = append(zones, zone)
 	}
 
@@ -804,9 +851,129 @@ func processHighlightFlag(cmd *cobra.Command, zones timezoneDetails, highlight s
 
 	highlightHour, err := parseHighlightFlag(highlight, zones)
 	if err != nil {
-		return -1, fmt.Errorf("invalid highlight specification: %w", err)
+		return -1, err
 	}
 
 	log.Debug().Int("highlightHour", highlightHour).Msg("highlight column calculated")
 	return highlightHour, nil
+}
+
+// localAlias is the Local alias: the name that stands for the local timezone.
+const localAlias = "Local"
+
+// localZone is the local timezone, identified by its resolved IANA name.
+// The zero value is a local timezone whose name could not be resolved.
+type localZone struct {
+	name string
+}
+
+// isNamedBy reports whether the selected timezone name tz refers to the local
+// timezone: the Local alias, or its resolved name when it has one.
+func (l localZone) isNamedBy(tz string) bool {
+	return tz == localAlias || (l.name != "" && tz == l.name)
+}
+
+// rowName returns the name to show for the displayed timezone tz: the
+// resolved name in place of the Local alias, and tz otherwise. It only labels
+// the row; the Local alias is still loaded as the local clock.
+func (l localZone) rowName(tz string) string {
+	if tz == localAlias && l.name != "" {
+		return l.name
+	}
+	return tz
+}
+
+// wizardLabel returns the wizard's label for the Local alias entry:
+// "Local (<resolved name>)", or "Local" when unresolved.
+func (l localZone) wizardLabel() string {
+	if l.name == "" {
+		return localAlias
+	}
+	return fmt.Sprintf("%s (%s)", localAlias, l.name)
+}
+
+// localTimezone identifies the local timezone from TZ or the /etc/localtime symlink.
+func localTimezone() localZone {
+	return resolveLocalZone(os.LookupEnv, "/etc/localtime")
+}
+
+// resolveLocalZone identifies the local timezone by its IANA name. When TZ is
+// set (read with lookupEnv), only TZ is used: one leading ':' is stripped, an
+// empty value is UTC, an absolute path is resolved by its zoneinfo path, and
+// any other value is its own name if it loads as a timezone. When TZ is unset,
+// localtime must be a symlink, resolved by its zoneinfo path.
+func resolveLocalZone(lookupEnv func(string) (string, bool), localtime string) localZone {
+	tz, ok := lookupEnv("TZ")
+	if !ok {
+		info, err := os.Lstat(localtime)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return localZone{}
+		}
+		return localZone{name: zoneinfoPathName(localtime)}
+	}
+
+	tz = strings.TrimPrefix(tz, ":")
+	switch {
+	case tz == "":
+		return localZone{name: "UTC"}
+	case filepath.IsAbs(tz):
+		return localZone{name: zoneinfoPathName(tz)}
+	default:
+		return localZone{name: loadableName(tz)}
+	}
+}
+
+// zoneinfoPathName returns the timezone name that path's zoneinfo path gives,
+// or "" if none does. A symlink is named by its own target first, so a link
+// to an alias such as zoneinfo/UTC keeps that name rather than the timezone
+// the alias links on to; only if that target names no timezone is the link
+// followed to its final target. Any other file is named by its own path.
+func zoneinfoPathName(path string) string {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return ""
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return zoneinfoName(path)
+	}
+
+	if target, err := os.Readlink(path); err == nil {
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		if name := zoneinfoName(filepath.Clean(target)); name != "" {
+			return name
+		}
+	}
+
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return ""
+	}
+	return zoneinfoName(resolved)
+}
+
+// zoneinfoName returns the part of path after its last zoneinfo directory, if
+// that loads as a timezone, or "" otherwise.
+func zoneinfoName(path string) string {
+	path = filepath.ToSlash(path)
+
+	const segment = "/zoneinfo/"
+	i := strings.LastIndex(path, segment)
+	if i == -1 {
+		return ""
+	}
+	return loadableName(path[i+len(segment):])
+}
+
+// loadableName returns name if it loads as a timezone other than the Local
+// alias, or "" otherwise.
+func loadableName(name string) string {
+	if name == "" || name == localAlias {
+		return ""
+	}
+	if _, err := time.LoadLocation(name); err != nil {
+		return ""
+	}
+	return name
 }
