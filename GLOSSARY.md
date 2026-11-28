@@ -28,6 +28,10 @@ _Avoid_: Saved timezones, configured timezones, last used timezones
 The timezone of the machine timeBuddy runs on. When it is not one of the selected timezones, it is shown automatically as the first row, unless excluded. Showing it automatically does not make it a selected timezone. When it is one of the selected timezones, it is shown in its selected position like any other, and excluding it has no effect.
 _Avoid_: Home timezone, system timezone, default timezone
 
+**Local alias**:
+The name `Local`, which can be selected in place of a timezone name and stands for the local timezone of whichever machine timeBuddy runs on. Selecting it places the local timezone at that position among the selected timezones. Selecting both the alias and the local timezone's own name shows the local timezone once, at whichever comes first.
+_Avoid_: System/Local, local timezone (for the name itself)
+
 ## The time table
 
 **Time table**:
