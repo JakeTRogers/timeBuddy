@@ -44,6 +44,11 @@ type timezoneDetails []timezoneDetail
 // NewRootCmd creates and returns a new root command with all flags and subcommands configured.
 // Each call returns a fresh instance for test isolation.
 func NewRootCmd() *cobra.Command {
+	return newRootCmd(localTimezone)
+}
+
+// newRootCmd creates the root command, identifying the local timezone with resolveLocal.
+func newRootCmd(resolveLocal func() localZone) *cobra.Command {
 	// Flag variables local to this command instance
 	var (
 		colorEnabled      bool
@@ -123,8 +128,9 @@ Learn More:
 
 	// runRoot executes the main timeBuddy command logic.
 	runRoot := func(cmd *cobra.Command, args []string) error {
+		local := resolveLocal()
 		if wizardMode, _ := cmd.Flags().GetBool("wizard"); wizardMode {
-			return handleWizardMode(v, log, &timezones)
+			return handleWizardMode(v, log, local, &timezones)
 		}
 
 		for k, val := range v.AllSettings() {
@@ -138,19 +144,14 @@ Learn More:
 		if err != nil {
 			return fmt.Errorf("failed to read exclude-local flag: %w", err)
 		}
-		displayed := timezones
-		if !excludeLocal {
-			if displayed, err = displayedTimezones(timezones, log); err != nil {
-				return err
-			}
-		}
+		displayed := displayedTimezones(timezones, local, excludeLocal, log)
 		log.Debug().Strs("timezones", displayed).Msg("timezones to display")
 
 		if liveMode {
-			return runLiveMode(cmd, log, &displayed, &date, colorEnabled, twelveHourEnabled, &highlight)
+			return runLiveMode(cmd, log, &displayed, local, &date, colorEnabled, twelveHourEnabled, &highlight)
 		}
 
-		zones, err := processTimezones(displayed, date, log)
+		zones, err := processTimezones(displayed, local, date, log)
 		if err != nil {
 			return err
 		}
@@ -198,7 +199,7 @@ Learn More:
 
 	// Add subcommands
 	rootCmd.AddCommand(NewListCmd())
-	rootCmd.AddCommand(NewWizardCmd(v))
+	rootCmd.AddCommand(newWizardCmd(v, resolveLocal))
 
 	return rootCmd
 }
@@ -691,29 +692,38 @@ func deduplicateSlice(s []string) []string {
 }
 
 // displayedTimezones returns the timezones to display: the selected timezones,
-// preceded by the local timezone when it is not one of them. The selected
-// timezones are left unchanged, so the local timezone is never saved. RunE
-// skips it when --exclude-local is set.
-func displayedTimezones(selected []string, log *zerolog.Logger) ([]string, error) {
-	ltz, err := time.LoadLocation("Local")
-	if err != nil {
-		return nil, fmt.Errorf("failed to load local timezone: %w", err)
+// preceded by the Local alias when the local timezone is not one of them. When
+// the selected timezones name the local timezone more than once, only the first
+// is kept. excludeLocal (--exclude-local) stops an unselected local timezone
+// being added. The selected timezones are left unchanged, so the local
+// timezone is never saved.
+func displayedTimezones(selected []string, local localZone, excludeLocal bool, log *zerolog.Logger) []string {
+	first := slices.IndexFunc(selected, local.isNamedBy)
+	if first == -1 && excludeLocal {
+		log.Debug().Msg("local timezone excluded from display")
+		return selected
+	}
+	if first == -1 {
+		log.Debug().Str("localTimezone", local.name).Msg("adding local timezone to display")
+		return append([]string{localAlias}, selected...)
 	}
 
-	if slices.Contains(selected, ltz.String()) {
-		log.Debug().Str("localTimezone", ltz.String()).Msg("local timezone already selected")
-		return selected, nil
+	log.Debug().Str("localTimezone", local.name).Int("position", first).Msg("local timezone already selected")
+	displayed := make([]string, 0, len(selected))
+	for i, tz := range selected {
+		if i != first && local.isNamedBy(tz) {
+			continue
+		}
+		displayed = append(displayed, tz)
 	}
-
-	log.Debug().Str("localTimezone", ltz.String()).Msg("adding local timezone to display")
-	return append([]string{ltz.String()}, selected...), nil
+	return displayed
 }
 
 // handleWizardMode runs the interactive timezone selector.
-func handleWizardMode(v *viper.Viper, log *zerolog.Logger, timezones *[]string) error {
+func handleWizardMode(v *viper.Viper, log *zerolog.Logger, local localZone, timezones *[]string) error {
 	log.Info().Msg("launching interactive timezone wizard")
 
-	selected, err := runWizard(v, log)
+	selected, err := runWizard(v, log, local)
 	if err != nil {
 		return fmt.Errorf("wizard failed: %w", err)
 	}
@@ -739,7 +749,7 @@ func clearScreen() {
 }
 
 // runLiveMode continuously refreshes the time table at the configured interval.
-func runLiveMode(cmd *cobra.Command, log *zerolog.Logger, timezones *[]string, date *string, colorEnabled, twelveHourEnabled bool, highlight *string) error {
+func runLiveMode(cmd *cobra.Command, log *zerolog.Logger, timezones *[]string, local localZone, date *string, colorEnabled, twelveHourEnabled bool, highlight *string) error {
 	liveInterval, _ := cmd.Flags().GetInt("interval")
 	log.Info().Int("interval", liveInterval).Msg("starting live mode")
 
@@ -749,7 +759,7 @@ func runLiveMode(cmd *cobra.Command, log *zerolog.Logger, timezones *[]string, d
 	ticker := time.NewTicker(time.Duration(liveInterval) * time.Second)
 	defer ticker.Stop()
 
-	if err := renderTimeTable(cmd, log, *timezones, *date, colorEnabled, twelveHourEnabled, *highlight); err != nil {
+	if err := renderTimeTable(cmd, log, *timezones, local, *date, colorEnabled, twelveHourEnabled, *highlight); err != nil {
 		return err
 	}
 
@@ -763,7 +773,7 @@ func runLiveMode(cmd *cobra.Command, log *zerolog.Logger, timezones *[]string, d
 			return nil
 		case <-ticker.C:
 			clearScreen()
-			if err := renderTimeTable(cmd, log, *timezones, *date, colorEnabled, twelveHourEnabled, *highlight); err != nil {
+			if err := renderTimeTable(cmd, log, *timezones, local, *date, colorEnabled, twelveHourEnabled, *highlight); err != nil {
 				log.Error().Err(err).Msg("failed to render time table")
 			}
 			fmt.Println("\nLive mode active. Press Ctrl+C to exit.")
@@ -772,8 +782,8 @@ func runLiveMode(cmd *cobra.Command, log *zerolog.Logger, timezones *[]string, d
 }
 
 // renderTimeTable processes timezones and renders the table.
-func renderTimeTable(cmd *cobra.Command, log *zerolog.Logger, timezones []string, date string, colorEnabled, twelveHourEnabled bool, highlight string) error {
-	zones, err := processTimezones(timezones, date, log)
+func renderTimeTable(cmd *cobra.Command, log *zerolog.Logger, timezones []string, local localZone, date string, colorEnabled, twelveHourEnabled bool, highlight string) error {
+	zones, err := processTimezones(timezones, local, date, log)
 	if err != nil {
 		return err
 	}
@@ -812,8 +822,9 @@ func saveUserPreferences(v *viper.Viper, log *zerolog.Logger, colorEnabled, twel
 	}
 }
 
-// processTimezones collects timezone information for all configured timezones.
-func processTimezones(timezones []string, date string, log *zerolog.Logger) (timezoneDetails, error) {
+// processTimezones collects timezone information for all displayed timezones.
+// The Local alias keeps the local clock and is shown under its row name.
+func processTimezones(timezones []string, local localZone, date string, log *zerolog.Logger) (timezoneDetails, error) {
 	log.Debug().Int("count", len(timezones)).Msg("processing timezones")
 
 	zones := make(timezoneDetails, 0, len(timezones))
@@ -822,6 +833,7 @@ func processTimezones(timezones []string, date string, log *zerolog.Logger) (tim
 		if err != nil {
 			return nil, fmt.Errorf("failed to process timezone %q: %w", tz, err)
 		}
+		zone.name = local.rowName(tz)
 		zones = append(zones, zone)
 	}
 
@@ -844,4 +856,124 @@ func processHighlightFlag(cmd *cobra.Command, zones timezoneDetails, highlight s
 
 	log.Debug().Int("highlightHour", highlightHour).Msg("highlight column calculated")
 	return highlightHour, nil
+}
+
+// localAlias is the Local alias: the name that stands for the local timezone.
+const localAlias = "Local"
+
+// localZone is the local timezone, identified by its resolved IANA name.
+// The zero value is a local timezone whose name could not be resolved.
+type localZone struct {
+	name string
+}
+
+// isNamedBy reports whether the selected timezone name tz refers to the local
+// timezone: the Local alias, or its resolved name when it has one.
+func (l localZone) isNamedBy(tz string) bool {
+	return tz == localAlias || (l.name != "" && tz == l.name)
+}
+
+// rowName returns the name to show for the displayed timezone tz: the
+// resolved name in place of the Local alias, and tz otherwise. It only labels
+// the row; the Local alias is still loaded as the local clock.
+func (l localZone) rowName(tz string) string {
+	if tz == localAlias && l.name != "" {
+		return l.name
+	}
+	return tz
+}
+
+// wizardLabel returns the wizard's label for the Local alias entry:
+// "Local (<resolved name>)", or "Local" when unresolved.
+func (l localZone) wizardLabel() string {
+	if l.name == "" {
+		return localAlias
+	}
+	return fmt.Sprintf("%s (%s)", localAlias, l.name)
+}
+
+// localTimezone identifies the local timezone from TZ or the /etc/localtime symlink.
+func localTimezone() localZone {
+	return resolveLocalZone(os.LookupEnv, "/etc/localtime")
+}
+
+// resolveLocalZone identifies the local timezone by its IANA name. When TZ is
+// set (read with lookupEnv), only TZ is used: one leading ':' is stripped, an
+// empty value is UTC, an absolute path is resolved by its zoneinfo path, and
+// any other value is its own name if it loads as a timezone. When TZ is unset,
+// localtime must be a symlink, resolved by its zoneinfo path.
+func resolveLocalZone(lookupEnv func(string) (string, bool), localtime string) localZone {
+	tz, ok := lookupEnv("TZ")
+	if !ok {
+		info, err := os.Lstat(localtime)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return localZone{}
+		}
+		return localZone{name: zoneinfoPathName(localtime)}
+	}
+
+	tz = strings.TrimPrefix(tz, ":")
+	switch {
+	case tz == "":
+		return localZone{name: "UTC"}
+	case filepath.IsAbs(tz):
+		return localZone{name: zoneinfoPathName(tz)}
+	default:
+		return localZone{name: loadableName(tz)}
+	}
+}
+
+// zoneinfoPathName returns the timezone name that path's zoneinfo path gives,
+// or "" if none does. A symlink is named by its own target first, so a link
+// to an alias such as zoneinfo/UTC keeps that name rather than the timezone
+// the alias links on to; only if that target names no timezone is the link
+// followed to its final target. Any other file is named by its own path.
+func zoneinfoPathName(path string) string {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return ""
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return zoneinfoName(path)
+	}
+
+	if target, err := os.Readlink(path); err == nil {
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		if name := zoneinfoName(filepath.Clean(target)); name != "" {
+			return name
+		}
+	}
+
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return ""
+	}
+	return zoneinfoName(resolved)
+}
+
+// zoneinfoName returns the part of path after its last zoneinfo directory, if
+// that loads as a timezone, or "" otherwise.
+func zoneinfoName(path string) string {
+	path = filepath.ToSlash(path)
+
+	const segment = "/zoneinfo/"
+	i := strings.LastIndex(path, segment)
+	if i == -1 {
+		return ""
+	}
+	return loadableName(path[i+len(segment):])
+}
+
+// loadableName returns name if it loads as a timezone other than the Local
+// alias, or "" otherwise.
+func loadableName(name string) string {
+	if name == "" || name == localAlias {
+		return ""
+	}
+	if _, err := time.LoadLocation(name); err != nil {
+		return ""
+	}
+	return name
 }

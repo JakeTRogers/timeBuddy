@@ -700,7 +700,7 @@ func Test_processTimezones(t *testing.T) {
 	timezones := []string{"UTC", "America/New_York"}
 	date := testTime.Format(time.DateOnly)
 
-	zones, err := processTimezones(timezones, date, log)
+	zones, err := processTimezones(timezones, localZone{}, date, log)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -724,7 +724,7 @@ func Test_processTimezones_invalidTimezone(t *testing.T) {
 	timezones := []string{"Invalid/Timezone"}
 	date := testTime.Format(time.DateOnly)
 
-	_, err := processTimezones(timezones, date, log)
+	_, err := processTimezones(timezones, localZone{}, date, log)
 	if err == nil {
 		t.Fatal("expected error for invalid timezone but got none")
 	}
@@ -1125,32 +1125,85 @@ func Test_parseHHMMOffset(t *testing.T) {
 	}
 }
 
-// Test_displayedTimezones tests that displayedTimezones returns the displayed
-// timezones without changing the selected timezones.
+// Test_displayedTimezones checks that the local timezone is added first only
+// when neither the Local alias nor its resolved name is selected, and is shown
+// once when both are, without changing the selected timezones.
 func Test_displayedTimezones(t *testing.T) {
 	t.Parallel()
 	log := logger.GetLogger()
-	local := time.Local.String()
+	const (
+		tokyo = "Asia/Tokyo"
+		utc   = "Etc/UTC"
+	)
 
 	tests := []struct {
-		name     string
-		selected []string
-		want     []string
+		name         string
+		selected     []string
+		localName    string
+		excludeLocal bool
+		want         []string
 	}{
 		{
-			name:     "adds local to empty list",
-			selected: []string{},
-			want:     []string{local},
+			name:      "adds local to empty list",
+			selected:  []string{},
+			localName: utc,
+			want:      []string{"Local"},
 		},
 		{
-			name:     "prepends local to unselected list",
-			selected: []string{"UTC", "America/New_York"},
-			want:     []string{local, "UTC", "America/New_York"},
+			name:      "prepends local to unselected list",
+			selected:  []string{tokyo},
+			localName: utc,
+			want:      []string{"Local", tokyo},
 		},
 		{
-			name:     "keeps selected local in its position",
-			selected: []string{"UTC", local},
-			want:     []string{"UTC", local},
+			name:      "resolved name selected keeps its position",
+			selected:  []string{tokyo, utc},
+			localName: utc,
+			want:      []string{tokyo, utc},
+		},
+		{
+			name:      "alias before resolved name shows alias once",
+			selected:  []string{"Local", tokyo, utc},
+			localName: utc,
+			want:      []string{"Local", tokyo},
+		},
+		{
+			name:      "resolved name before alias shows resolved name once",
+			selected:  []string{tokyo, utc, "Local"},
+			localName: utc,
+			want:      []string{tokyo, utc},
+		},
+		{
+			name:      "unresolved adds local",
+			selected:  []string{tokyo},
+			localName: "",
+			want:      []string{"Local", tokyo},
+		},
+		{
+			name:      "unresolved selected alias keeps its position",
+			selected:  []string{tokyo, "Local"},
+			localName: "",
+			want:      []string{tokyo, "Local"},
+		},
+		{
+			name:      "unresolved does not match a selected name",
+			selected:  []string{utc},
+			localName: "",
+			want:      []string{"Local", utc},
+		},
+		{
+			name:         "exclude-local does not add unselected local",
+			selected:     []string{tokyo},
+			localName:    utc,
+			excludeLocal: true,
+			want:         []string{tokyo},
+		},
+		{
+			name:         "exclude-local still shows selected local once",
+			selected:     []string{tokyo, "Local", utc},
+			localName:    utc,
+			excludeLocal: true,
+			want:         []string{tokyo, "Local"},
 		},
 	}
 
@@ -1159,10 +1212,7 @@ func Test_displayedTimezones(t *testing.T) {
 			t.Parallel()
 			selected := slices.Clone(tt.selected)
 
-			got, err := displayedTimezones(selected, log)
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
+			got := displayedTimezones(selected, localZone{name: tt.localName}, tt.excludeLocal, log)
 
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("displayedTimezones() = %v, want %v", got, tt.want)
@@ -1223,7 +1273,7 @@ func Test_renderTimeTable(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.Flags().String("highlight", "", "")
 
-	err := renderTimeTable(cmd, log, timezones, date, false, false, highlight)
+	err := renderTimeTable(cmd, log, timezones, localZone{}, date, false, false, highlight)
 	if err != nil {
 		t.Errorf("renderTimeTable failed: %v", err)
 	}
@@ -1240,7 +1290,7 @@ func Test_renderTimeTable_invalidTimezone(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.Flags().String("highlight", "", "")
 
-	err := renderTimeTable(cmd, log, timezones, date, false, false, "")
+	err := renderTimeTable(cmd, log, timezones, localZone{}, date, false, false, "")
 	if err == nil {
 		t.Error("Expected error for invalid timezone")
 	}
@@ -1676,7 +1726,7 @@ func Test_renderTimeTable_invalidHighlight(t *testing.T) {
 			cmd.Flags().String("highlight", "", "")
 			_ = cmd.Flags().Set("highlight", tt.highlight)
 
-			err := renderTimeTable(cmd, log, []string{"UTC"}, "2024-06-15", false, false, tt.highlight)
+			err := renderTimeTable(cmd, log, []string{"UTC"}, localZone{}, "2024-06-15", false, false, tt.highlight)
 
 			assertError(t, err, true, tt.errorContains)
 			if n := strings.Count(err.Error(), "invalid highlight specification:"); n != 1 {
@@ -1719,9 +1769,10 @@ func setupTestHome(t *testing.T) string {
 }
 
 // runRootCapture runs a fresh root command with args against a temporary HOME
-// whose config file lists configTimezones (no config file when nil). It returns
-// the timezone names of the rendered rows, in order, and the saved timezones.
-func runRootCapture(t *testing.T, configTimezones []string, args ...string) (rows []string, saved []string) {
+// whose config file lists configTimezones (no config file when nil), resolving
+// the local timezone's name as localName ("" for unresolved). It returns the
+// timezone names of the rendered rows, in order, and the saved timezones.
+func runRootCapture(t *testing.T, localName string, configTimezones []string, args ...string) (rows []string, saved []string) {
 	t.Helper()
 
 	configFile := filepath.Join(setupTestHome(t), ".timeBuddy.yaml")
@@ -1754,7 +1805,7 @@ func runRootCapture(t *testing.T, configTimezones []string, args ...string) (row
 		output <- sb.String()
 	}()
 
-	cmd := NewRootCmd()
+	cmd := newRootCmd(func() localZone { return localZone{name: localName} })
 	cmd.SetArgs(args)
 	execErr := cmd.Execute()
 
@@ -1780,28 +1831,34 @@ func runRootCapture(t *testing.T, configTimezones []string, args ...string) (row
 	return rows, read.GetStringSlice("timezone")
 }
 
-// Test_NewRootCmd_localTimezone checks that the local timezone is shown at
-// display time but never saved as a selected timezone.
+// Test_NewRootCmd_localTimezone checks that the local timezone is shown once,
+// labelled with its resolved name, and never saved in place of what the user
+// selected. The local timezone resolves to Etc/UTC unless localName is unresolved.
 func Test_NewRootCmd_localTimezone(t *testing.T) {
-	local := time.Local.String()
-	const tokyo = "Asia/Tokyo"
-	if local == tokyo {
-		t.Skip("local timezone is Asia/Tokyo")
-	}
+	const (
+		tokyo = "Asia/Tokyo"
+		utc   = "Etc/UTC"
+	)
 	date := []string{"--date", "2024-06-15"}
 
 	tests := []struct {
-		name      string
-		config    []string
-		args      []string
-		wantRows  []string
-		wantSaved []string
+		name       string
+		unresolved bool
+		config     []string
+		args       []string
+		wantRows   []string
+		wantSaved  []string
 	}{
 		{
 			name:      "empty config with timezone flag saves only selected",
 			args:      []string{"-z", tokyo},
-			wantRows:  []string{local, tokyo},
+			wantRows:  []string{utc, tokyo},
 			wantSaved: []string{tokyo},
+		},
+		{
+			name:      "empty config with no flags labels local by name",
+			wantRows:  []string{utc},
+			wantSaved: []string{},
 		},
 		{
 			name:      "exclude-local hides unselected local",
@@ -1813,45 +1870,379 @@ func Test_NewRootCmd_localTimezone(t *testing.T) {
 		{
 			name:      "no flags shows local first without saving it",
 			config:    []string{tokyo},
-			wantRows:  []string{local, tokyo},
+			wantRows:  []string{utc, tokyo},
 			wantSaved: []string{tokyo},
 		},
 		{
 			name:      "exclude-local=false shows local",
 			config:    []string{tokyo},
 			args:      []string{"-x=false"},
-			wantRows:  []string{local, tokyo},
+			wantRows:  []string{utc, tokyo},
 			wantSaved: []string{tokyo},
 		},
 		{
-			name:      "selected local keeps its position",
-			args:      []string{"-z", tokyo, "-z", local},
-			wantRows:  []string{tokyo, local},
-			wantSaved: []string{tokyo, local},
+			name:      "selecting resolved name shows local once",
+			args:      []string{"-z", tokyo, "-z", utc},
+			wantRows:  []string{tokyo, utc},
+			wantSaved: []string{tokyo, utc},
+		},
+		{
+			name:      "alias before resolved name shows local first",
+			args:      []string{"-z", "Local", "-z", tokyo, "-z", utc},
+			wantRows:  []string{utc, tokyo},
+			wantSaved: []string{"Local", tokyo, utc},
+		},
+		{
+			name:      "resolved name before alias shows local at name",
+			args:      []string{"-z", tokyo, "-z", utc, "-z", "Local"},
+			wantRows:  []string{tokyo, utc},
+			wantSaved: []string{tokyo, utc, "Local"},
+		},
+		{
+			name:      "selected alias keeps its position and is saved as Local",
+			args:      []string{"-z", tokyo, "-z", "Local"},
+			wantRows:  []string{tokyo, utc},
+			wantSaved: []string{tokyo, "Local"},
 		},
 		{
 			name:      "exclude-local does not hide selected local",
-			args:      []string{"-z", tokyo, "-z", local, "-x"},
-			wantRows:  []string{tokyo, local},
-			wantSaved: []string{tokyo, local},
+			args:      []string{"-z", tokyo, "-z", "Local", "-x"},
+			wantRows:  []string{tokyo, utc},
+			wantSaved: []string{tokyo, "Local"},
 		},
 		{
 			name:      "existing config listing local is left as is",
-			config:    []string{tokyo, local},
-			wantRows:  []string{tokyo, local},
-			wantSaved: []string{tokyo, local},
+			config:    []string{tokyo, "Local"},
+			wantRows:  []string{tokyo, utc},
+			wantSaved: []string{tokyo, "Local"},
+		},
+		{
+			name:       "unresolved labels added local as Local",
+			unresolved: true,
+			args:       []string{"-z", tokyo},
+			wantRows:   []string{"Local", tokyo},
+			wantSaved:  []string{tokyo},
+		},
+		{
+			name:       "unresolved selected alias shows local once",
+			unresolved: true,
+			args:       []string{"-z", "Local", "-z", tokyo},
+			wantRows:   []string{"Local", tokyo},
+			wantSaved:  []string{"Local", tokyo},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rows, saved := runRootCapture(t, tt.config, append(slices.Clone(date), tt.args...)...)
+			localName := utc
+			if tt.unresolved {
+				localName = ""
+			}
+			rows, saved := runRootCapture(t, localName, tt.config, append(slices.Clone(date), tt.args...)...)
 			if !slices.Equal(rows, tt.wantRows) {
 				t.Errorf("rows = %v, want %v", rows, tt.wantRows)
 			}
 			if !slices.Equal(saved, tt.wantSaved) {
 				t.Errorf("saved = %v, want %v", saved, tt.wantSaved)
 			}
+		})
+	}
+}
+
+// newZoneinfoTree creates dir/zoneinfo/Asia/Tokyo as a regular file and
+// returns its path. Its contents are never read.
+func newZoneinfoTree(t *testing.T, dir string) string {
+	t.Helper()
+	return newZoneinfoFile(t, dir, "Asia/Tokyo")
+}
+
+// newZoneinfoFile creates dir/zoneinfo/<name> as a regular file and returns
+// its path. Its contents are never read.
+func newZoneinfoFile(t *testing.T, dir, name string) string {
+	t.Helper()
+	file := filepath.Join(dir, "zoneinfo", filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatalf("failed to create zoneinfo directory: %v", err)
+	}
+	if err := os.WriteFile(file, []byte("TZif"), 0o644); err != nil {
+		t.Fatalf("failed to create zone file: %v", err)
+	}
+	return file
+}
+
+// newZoneinfoLink creates dir/zoneinfo/<name> as a symlink to target and
+// returns its path.
+func newZoneinfoLink(t *testing.T, dir, name, target string) string {
+	t.Helper()
+	link := filepath.Join(dir, "zoneinfo", filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatalf("failed to create zoneinfo directory: %v", err)
+	}
+	return newSymlink(t, filepath.Dir(link), filepath.Base(link), target)
+}
+
+// newSymlink creates a symlink at dir/name pointing to target and returns its path.
+func newSymlink(t *testing.T, dir, name, target string) string {
+	t.Helper()
+	link := filepath.Join(dir, name)
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("failed to create symlink: %v", err)
+	}
+	return link
+}
+
+// Test_resolveLocalZone_fromTZOrLocaltime checks that the local timezone's
+// IANA name is resolved from TZ, or from the /etc/localtime symlink when TZ is
+// unset, preferring the name a link points to over its fully resolved target.
+func Test_resolveLocalZone_fromTZOrLocaltime(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// setup returns the TZ value (nil when unset) and the path read in
+		// place of /etc/localtime, given a fresh temporary directory.
+		setup    func(t *testing.T, dir string) (tz *string, localtime string)
+		wantName string // "" when unresolved
+	}{
+		{
+			name:     "TZ name",
+			setup:    tzOnly("Asia/Tokyo"),
+			wantName: "Asia/Tokyo",
+		},
+		{
+			name:     "TZ name with leading colon",
+			setup:    tzOnly(":Asia/Tokyo"),
+			wantName: "Asia/Tokyo",
+		},
+		{
+			name:     "TZ UTC",
+			setup:    tzOnly("UTC"),
+			wantName: "UTC",
+		},
+		{
+			name:     "TZ empty resolves to UTC",
+			setup:    tzOnly(""),
+			wantName: "UTC",
+		},
+		{
+			name:     "TZ colon only resolves to UTC",
+			setup:    tzOnly(":"),
+			wantName: "UTC",
+		},
+		{
+			name:  "TZ garbage is unresolved",
+			setup: tzOnly("garbage"),
+		},
+		{
+			name:  "TZ Local alias is unresolved",
+			setup: tzOnly("Local"),
+		},
+		{
+			name: "TZ absolute zoneinfo path",
+			setup: func(t *testing.T, dir string) (*string, string) {
+				tz := newZoneinfoTree(t, dir)
+				return &tz, filepath.Join(dir, "missing")
+			},
+			wantName: "Asia/Tokyo",
+		},
+		{
+			name: "TZ colon path through a symlink",
+			setup: func(t *testing.T, dir string) (*string, string) {
+				link := newSymlink(t, dir, "localtime", newZoneinfoTree(t, dir))
+				tz := ":" + link
+				return &tz, filepath.Join(dir, "missing")
+			},
+			wantName: "Asia/Tokyo",
+		},
+		{
+			name: "TZ path without zoneinfo segment is unresolved",
+			setup: func(t *testing.T, dir string) (*string, string) {
+				tz := filepath.Join(dir, "Asia", "Tokyo")
+				if err := os.MkdirAll(filepath.Dir(tz), 0o755); err != nil {
+					t.Fatalf("failed to create directory: %v", err)
+				}
+				if err := os.WriteFile(tz, []byte("TZif"), 0o644); err != nil {
+					t.Fatalf("failed to create zone file: %v", err)
+				}
+				return &tz, filepath.Join(dir, "missing")
+			},
+		},
+		{
+			name: "TZ path to an unknown zoneinfo name is unresolved",
+			setup: func(t *testing.T, dir string) (*string, string) {
+				tz := filepath.Join(dir, "zoneinfo", "Not", "AZone")
+				if err := os.MkdirAll(filepath.Dir(tz), 0o755); err != nil {
+					t.Fatalf("failed to create directory: %v", err)
+				}
+				if err := os.WriteFile(tz, []byte("TZif"), 0o644); err != nil {
+					t.Fatalf("failed to create zone file: %v", err)
+				}
+				return &tz, filepath.Join(dir, "missing")
+			},
+		},
+		{
+			name: "TZ missing path is unresolved",
+			setup: func(t *testing.T, dir string) (*string, string) {
+				tz := filepath.Join(dir, "zoneinfo", "Asia", "Tokyo")
+				return &tz, filepath.Join(dir, "missing")
+			},
+		},
+		{
+			name: "TZ set does not fall through to localtime",
+			setup: func(t *testing.T, dir string) (*string, string) {
+				tz := "garbage"
+				return &tz, newSymlink(t, dir, "localtime", newZoneinfoTree(t, dir))
+			},
+		},
+		{
+			name: "TZ unset with localtime symlink",
+			setup: func(t *testing.T, dir string) (*string, string) {
+				return nil, newSymlink(t, dir, "localtime", newZoneinfoTree(t, dir))
+			},
+			wantName: "Asia/Tokyo",
+		},
+		{
+			name: "TZ unset with localtime regular file is unresolved",
+			setup: func(t *testing.T, dir string) (*string, string) {
+				// A regular file, even inside a zoneinfo tree, is not followed.
+				return nil, newZoneinfoTree(t, dir)
+			},
+		},
+		{
+			name: "TZ unset with missing localtime is unresolved",
+			setup: func(t *testing.T, dir string) (*string, string) {
+				return nil, filepath.Join(dir, "localtime")
+			},
+		},
+		{
+			name: "TZ unset with localtime linking to an alias link keeps the alias",
+			setup: func(t *testing.T, dir string) (*string, string) {
+				alias := newZoneinfoLink(t, dir, "US/Eastern", newZoneinfoFile(t, dir, "America/New_York"))
+				return nil, newSymlink(t, dir, "localtime", alias)
+			},
+			wantName: "US/Eastern",
+		},
+		{
+			name: "TZ unset with localtime linking to UTC keeps UTC",
+			setup: func(t *testing.T, dir string) (*string, string) {
+				alias := newZoneinfoLink(t, dir, "UTC", newZoneinfoFile(t, dir, "Etc/UTC"))
+				return nil, newSymlink(t, dir, "localtime", alias)
+			},
+			wantName: "UTC",
+		},
+		{
+			name: "TZ unset with relative localtime target",
+			setup: func(t *testing.T, dir string) (*string, string) {
+				newZoneinfoTree(t, dir)
+				etc := filepath.Join(dir, "etc")
+				if err := os.Mkdir(etc, 0o755); err != nil {
+					t.Fatalf("failed to create etc directory: %v", err)
+				}
+				return nil, newSymlink(t, etc, "localtime", filepath.Join("..", "zoneinfo", "Asia", "Tokyo"))
+			},
+			wantName: "Asia/Tokyo",
+		},
+		{
+			name: "TZ unset with link chain falls back to the final target",
+			setup: func(t *testing.T, dir string) (*string, string) {
+				middle := newSymlink(t, dir, "middle", newZoneinfoTree(t, dir))
+				return nil, newSymlink(t, dir, "localtime", middle)
+			},
+			wantName: "Asia/Tokyo",
+		},
+		{
+			name: "TZ path linking to an alias link keeps the alias",
+			setup: func(t *testing.T, dir string) (*string, string) {
+				alias := newZoneinfoLink(t, dir, "US/Eastern", newZoneinfoFile(t, dir, "America/New_York"))
+				tz := newSymlink(t, dir, "localtime", alias)
+				return &tz, filepath.Join(dir, "missing")
+			},
+			wantName: "US/Eastern",
+		},
+		{
+			name: "TZ unset with symlink target outside zoneinfo is unresolved",
+			setup: func(t *testing.T, dir string) (*string, string) {
+				target := filepath.Join(dir, "Tokyo")
+				if err := os.WriteFile(target, []byte("TZif"), 0o644); err != nil {
+					t.Fatalf("failed to create zone file: %v", err)
+				}
+				return nil, newSymlink(t, dir, "localtime", target)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tz, localtime := tt.setup(t, t.TempDir())
+			lookupEnv := func(key string) (string, bool) {
+				if key != "TZ" || tz == nil {
+					return "", false
+				}
+				return *tz, true
+			}
+
+			got := resolveLocalZone(lookupEnv, localtime)
+			if got != (localZone{name: tt.wantName}) {
+				t.Errorf("resolveLocalZone() = %+v, want name %q", got, tt.wantName)
+			}
+		})
+	}
+}
+
+// tzOnly returns a resolver test setup with TZ set to tz and no localtime file.
+func tzOnly(tz string) func(t *testing.T, dir string) (*string, string) {
+	return func(t *testing.T, dir string) (*string, string) {
+		return &tz, filepath.Join(dir, "missing")
+	}
+}
+
+// Test_processTimezones_localAlias checks that the Local alias is labelled
+// with the local timezone's resolved name, or stays labelled Local when
+// unresolved, and always shows the local clock's UTC offsets rather than
+// those of the timezone its resolved name loads.
+func Test_processTimezones_localAlias(t *testing.T) {
+	t.Parallel()
+	log := logger.GetLogger()
+	const date = "2024-06-15"
+
+	localClock, err := getZoneInfo("Local", date, log)
+	if err != nil {
+		t.Fatalf("failed to load the local clock: %v", err)
+	}
+	wantOffsets := formatUTCOffsets(localClock)
+
+	tests := []struct {
+		name      string
+		localName string
+		wantName  string
+	}{
+		{
+			name:      "resolved name labels the alias",
+			localName: "Asia/Tokyo",
+			wantName:  "Asia/Tokyo",
+		},
+		{
+			name:      "unresolved keeps the Local label",
+			localName: "",
+			wantName:  "Local",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			zones, err := processTimezones([]string{"Local", "Europe/London"}, localZone{name: tt.localName}, date, log)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(zones) != 2 {
+				t.Fatalf("expected 2 zones, got %d", len(zones))
+			}
+			assertEqual(t, zones[0].name, tt.wantName, "local row name = %q, want %q", zones[0].name, tt.wantName)
+			assertEqual(t, zones[1].name, "Europe/London", "second row name = %q, want %q", zones[1].name, "Europe/London")
+			got := formatUTCOffsets(zones[0])
+			assertEqual(t, got, wantOffsets, "local row offsets = %q, want %q", got, wantOffsets)
 		})
 	}
 }

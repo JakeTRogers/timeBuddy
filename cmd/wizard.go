@@ -61,6 +61,7 @@ func (f flatTreeEntry) isArea() bool {
 // searchMatch represents a timezone that matches the search query.
 type searchMatch struct {
 	fullPath   string
+	label      string // How the match is shown: its full path, or the Local alias entry's label
 	areaIdx    int
 	childIdx   int
 	isSelected bool
@@ -170,8 +171,9 @@ var (
 			Bold(true)
 )
 
-// buildTree creates the tree structure from the flat timezone list
-func buildTree(timezones []string, selected []string) ([]treeNode, map[string]*treeNode) {
+// buildTree creates the tree structure from the flat timezone list.
+// The Local alias entry is labelled with local's wizard label; it still selects Local.
+func buildTree(timezones []string, selected []string, local localZone) ([]treeNode, map[string]*treeNode) {
 	selectedSet := make(map[string]bool)
 	for _, tz := range selected {
 		selectedSet[tz] = true
@@ -222,7 +224,7 @@ func buildTree(timezones []string, selected []string) ([]treeNode, map[string]*t
 	}
 	sort.Strings(areaNames)
 
-	// Create System area with Local timezone as the first entry
+	// Create System area with the Local alias as the first entry
 	systemArea := treeNode{
 		name:     "System",
 		fullPath: "System",
@@ -230,10 +232,10 @@ func buildTree(timezones []string, selected []string) ([]treeNode, map[string]*t
 		expanded: true, // Auto-expand System area
 		children: []treeNode{
 			{
-				name:       "Local",
-				fullPath:   "Local",
+				name:       local.wizardLabel(),
+				fullPath:   localAlias,
 				nodeType:   locationNode,
-				isSelected: selectedSet["Local"],
+				isSelected: selectedSet[localAlias],
 			},
 		},
 	}
@@ -300,9 +302,9 @@ func countSelectedInArea(area *treeNode, selected []string) int {
 	return count
 }
 
-// initWizardModel creates a new wizard model
-func initWizardModel(currentTimezones []string) wizardModel {
-	tree, treeIndex := buildTree(timezonesAll, currentTimezones)
+// initWizardModel creates a new wizard model.
+func initWizardModel(currentTimezones []string, local localZone) wizardModel {
+	tree, treeIndex := buildTree(timezonesAll, currentTimezones, local)
 
 	// Auto-expand areas that have selected timezones
 	for i := range tree {
@@ -540,9 +542,14 @@ func (m *wizardModel) performSearch() {
 	for i := range m.tree {
 		for j := range m.tree[i].children {
 			child := &m.tree[i].children[j]
-			if strings.Contains(strings.ToLower(child.fullPath), query) {
+			label := child.fullPath
+			if child.fullPath == localAlias {
+				label = child.name
+			}
+			if strings.Contains(strings.ToLower(label), query) {
 				m.searchResults = append(m.searchResults, searchMatch{
 					fullPath:   child.fullPath,
+					label:      label,
 					areaIdx:    i,
 					childIdx:   j,
 					isSelected: m.isInSelected(child.fullPath),
@@ -899,7 +906,7 @@ func (m wizardModel) renderSearchResults(width, height int) string {
 		}
 
 		// Truncate if needed, but show full path for context
-		displayPath := match.fullPath
+		displayPath := match.label
 		maxLen := width - 8
 		if len(displayPath) > maxLen {
 			displayPath = "…" + displayPath[len(displayPath)-maxLen+1:]
@@ -1023,17 +1030,17 @@ func (m wizardModel) renderHelp() string {
 
 // runWizard starts the interactive timezone wizard.
 // It returns the selected timezones or nil if cancelled.
-func runWizard(v *viper.Viper, log *zerolog.Logger) ([]string, error) {
+func runWizard(v *viper.Viper, log *zerolog.Logger, local localZone) ([]string, error) {
 	// Disable logging before starting TUI to prevent interference with display
 	log.Warn().Msg("disabling logging for interactive wizard")
 	logger.Disable()
 
 	currentTimezones := v.GetStringSlice("timezone")
 	if len(currentTimezones) == 0 {
-		currentTimezones = []string{"Local"}
+		currentTimezones = []string{localAlias}
 	}
 
-	model := initWizardModel(currentTimezones)
+	model := initWizardModel(currentTimezones, local)
 
 	p := tea.NewProgram(model, tea.WithAltScreen())
 	finalModel, err := p.Run()
@@ -1056,6 +1063,11 @@ func runWizard(v *viper.Viper, log *zerolog.Logger) ([]string, error) {
 // NewWizardCmd creates and returns a new wizard command.
 // Each call returns a fresh instance for test isolation.
 func NewWizardCmd(v *viper.Viper) *cobra.Command {
+	return newWizardCmd(v, localTimezone)
+}
+
+// newWizardCmd creates the wizard command, identifying the local timezone with resolveLocal.
+func newWizardCmd(v *viper.Viper, resolveLocal func() localZone) *cobra.Command {
 	log := logger.GetLogger()
 
 	wizardCmd := &cobra.Command{
@@ -1083,7 +1095,7 @@ Example:
 
 	// runWizardCmd executes the wizard command.
 	runWizardCmd := func(cmd *cobra.Command, args []string) error {
-		selected, err := runWizard(v, log)
+		selected, err := runWizard(v, log, resolveLocal())
 		if err != nil {
 			return fmt.Errorf("wizard failed: %w", err)
 		}
