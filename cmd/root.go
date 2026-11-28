@@ -30,13 +30,11 @@ import (
 const replaceHyphenWithCamelCase = false
 
 // timezoneDetail holds timezone information for display.
+// Its UTC offset is read per hour column from hours, since it can change during the display date.
 type timezoneDetail struct {
-	name           string
-	abbreviation   string
-	currentTime    time.Time
-	offsetMinutes  int
-	halfHourOffset bool
-	hours          []time.Time
+	name        string
+	currentTime time.Time
+	hours       []time.Time
 }
 
 // timezoneDetails is a slice of timezoneDetail for table rendering.
@@ -290,7 +288,7 @@ func bindFlags(cmd *cobra.Command, v *viper.Viper, log *zerolog.Logger) {
 }
 
 // getZoneInfo returns timezone details for the given timezone and date.
-// It validates the timezone and date, then computes offset and hours.
+// It validates the timezone and date, then computes the hours of the display date.
 func getZoneInfo(timezone string, date string, log *zerolog.Logger) (timezoneDetail, error) {
 	log.Trace().Str("timezone", timezone).Str("date", date).Msg("getting zone info")
 
@@ -314,23 +312,17 @@ func getZoneInfo(timezone string, date string, log *zerolog.Logger) (timezoneDet
 		zone.currentTime = time.Date(parsedDate.Year(), parsedDate.Month(), parsedDate.Day(), 0, 0, 0, 0, loc)
 	}
 
-	var offsetSeconds int
-	zone.abbreviation, offsetSeconds = zone.currentTime.In(loc).Zone()
-	zone.offsetMinutes = offsetSeconds / 60
-	zone.halfHourOffset = zone.offsetMinutes%60 != 0
-
-	log.Debug().
-		Str("timezone", zone.name).
-		Str("abbreviation", zone.abbreviation).
-		Str("currentTime", zone.currentTime.String()).
-		Int("offsetMinutes", zone.offsetMinutes).
-		Msg("zone info computed")
-
 	hours, err := getHours(date, loc, log)
 	if err != nil {
 		return timezoneDetail{}, fmt.Errorf("failed to get hours for timezone %q: %w", timezone, err)
 	}
 	zone.hours = hours
+
+	log.Debug().
+		Str("timezone", zone.name).
+		Str("currentTime", zone.currentTime.String()).
+		Str("utcOffsets", formatUTCOffsets(zone)).
+		Msg("zone info computed")
 
 	return zone, nil
 }
@@ -387,10 +379,34 @@ func formatHours(z timezoneDetail, twelveHourEnabled bool) []any {
 	return hours
 }
 
-// formatOffset formats the UTC offset as a string with sign (e.g., "+5", "-8", "+5:30").
-func formatOffset(z timezoneDetail) string {
+// utcOffset is the abbreviation and UTC offset a timezone has at one moment.
+type utcOffset struct {
+	abbreviation  string
+	offsetMinutes int
+}
+
+// utcOffsetAt returns the abbreviation and UTC offset the timezone has in the given hour column.
+func (z timezoneDetail) utcOffsetAt(column int) utcOffset {
+	abbreviation, offsetSeconds := z.hours[column].Zone()
+	return utcOffset{abbreviation: abbreviation, offsetMinutes: offsetSeconds / 60}
+}
+
+// utcOffsets returns each distinct abbreviation and UTC offset the timezone has across
+// its hour columns, in the order they occur.
+func (z timezoneDetail) utcOffsets() []utcOffset {
+	var result []utcOffset
+	for i := range z.hours {
+		o := z.utcOffsetAt(i)
+		if len(result) == 0 || result[len(result)-1] != o {
+			result = append(result, o)
+		}
+	}
+	return result
+}
+
+// formatOffset formats a UTC offset in minutes as a string with sign (e.g., "+5", "-8", "+5:30").
+func formatOffset(offsetMinutes int) string {
 	sign := "+"
-	offsetMinutes := z.offsetMinutes
 	if offsetMinutes < 0 {
 		sign = "-"
 		offsetMinutes = -offsetMinutes
@@ -405,13 +421,27 @@ func formatOffset(z timezoneDetail) string {
 	return fmt.Sprintf("%s%d:%02d", sign, hours, minutes)
 }
 
-// formatRowLabel creates the label for a timezone row in the table.
-// Shows timezone name, abbreviation, and offset. For current date, also shows time.
-func formatRowLabel(z timezoneDetail, date, offset string) string {
-	if date != time.Now().Format(time.DateOnly) {
-		return fmt.Sprintf("%s [%s,%s]", z.name, z.abbreviation, offset)
+// formatUTCOffsets lists each abbreviation and UTC offset the timezone has during the
+// display date, in the order they occur (e.g., "EDT,-4 → EST,-5").
+func formatUTCOffsets(z timezoneDetail) string {
+	utcOffsets := z.utcOffsets()
+	parts := make([]string, len(utcOffsets))
+	for i, o := range utcOffsets {
+		parts[i] = o.abbreviation + "," + formatOffset(o.offsetMinutes)
 	}
-	return fmt.Sprintf("%s [%s,%s]\n%s", z.name, z.abbreviation, offset, z.currentTime.Format("Monday, Jan 2 3:04PM"))
+	return strings.Join(parts, " → ")
+}
+
+// formatRowLabel creates the label for a timezone row in the table.
+// Shows timezone name and its abbreviations and UTC offsets during the display date.
+// For the current date, also shows the current local time.
+func formatRowLabel(z timezoneDetail, date string) string {
+	label := fmt.Sprintf("%s [%s]", z.name, formatUTCOffsets(z))
+
+	if date != time.Now().Format(time.DateOnly) {
+		return label
+	}
+	return label + "\n" + z.currentTime.Format("Monday, Jan 2 3:04PM")
 }
 
 // parseOffset parses a highlight string like "hour+offset" or "hour-offset".
@@ -554,11 +584,6 @@ func parseHighlightFlag(highlight string, zones timezoneDetails) (int, error) {
 		return -1, fmt.Errorf("hour must be between 0 and 23")
 	}
 
-	// Validate offset exists in configured timezones
-	if !hasTimezoneWithOffset(zones, offsetMinutes) {
-		return -1, fmt.Errorf("no configured timezone with UTC offset of %+d minutes", offsetMinutes)
-	}
-
 	highlightMinutesUTC := ((hour * 60) - offsetMinutes) % (24 * 60)
 	if highlightMinutesUTC < 0 {
 		highlightMinutesUTC += 24 * 60
@@ -567,13 +592,18 @@ func parseHighlightFlag(highlight string, zones timezoneDetails) (int, error) {
 	// Round to the nearest hour column
 	roundedHour := int(math.Round(float64(highlightMinutesUTC)/60.0)) % 24
 
+	// Validate a displayed timezone has the offset in that column
+	if !hasTimezoneWithOffset(zones, roundedHour, offsetMinutes) {
+		return -1, fmt.Errorf("no displayed timezone with UTC offset of %+d minutes", offsetMinutes)
+	}
+
 	return roundedHour, nil
 }
 
-// hasTimezoneWithOffset checks if any configured timezone has the given offset.
-func hasTimezoneWithOffset(zones timezoneDetails, offsetMinutes int) bool {
+// hasTimezoneWithOffset checks if any displayed timezone has the given UTC offset in the given hour column.
+func hasTimezoneWithOffset(zones timezoneDetails, column int, offsetMinutes int) bool {
 	for _, z := range zones {
-		if z.offsetMinutes == offsetMinutes {
+		if z.utcOffsetAt(column).offsetMinutes == offsetMinutes {
 			return true
 		}
 	}
@@ -613,8 +643,7 @@ func printTimeTable(zones timezoneDetails, colorEnabled bool, highlightHour int,
 
 	for _, z := range zones {
 		hours := formatHours(z, twelveHourEnabled)
-		offset := formatOffset(z)
-		rowLabel := formatRowLabel(z, date, offset)
+		rowLabel := formatRowLabel(z, date)
 		row := append([]any{rowLabel}, hours...)
 		t.AppendRow(row)
 	}
@@ -804,7 +833,7 @@ func processHighlightFlag(cmd *cobra.Command, zones timezoneDetails, highlight s
 
 	highlightHour, err := parseHighlightFlag(highlight, zones)
 	if err != nil {
-		return -1, fmt.Errorf("invalid highlight specification: %w", err)
+		return -1, err
 	}
 
 	log.Debug().Int("highlightHour", highlightHour).Msg("highlight column calculated")

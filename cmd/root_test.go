@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,14 +17,6 @@ import (
 
 // Test fixtures and helpers
 var (
-	// Common test timezones used across multiple tests
-	testZones = timezoneDetails{
-		{name: "America/New_York", offsetMinutes: -300},
-		{name: "Europe/London", offsetMinutes: 0},
-		{name: "Asia/Tokyo", offsetMinutes: 540},
-		{name: "Australia/Sydney", offsetMinutes: 660},
-	}
-
 	// Test time for consistent testing
 	testTime = time.Date(2024, 6, 15, 14, 30, 0, 0, time.UTC)
 )
@@ -67,13 +58,10 @@ func toStrings(values []any) []string {
 }
 
 // makeTimezoneDetail creates a test timezone detail
-func makeTimezoneDetail(name string, offsetMinutes int, halfHour bool) timezoneDetail {
+func makeTimezoneDetail(name string) timezoneDetail {
 	return timezoneDetail{
-		name:           name,
-		abbreviation:   "TST",
-		currentTime:    testTime,
-		offsetMinutes:  offsetMinutes,
-		halfHourOffset: halfHour,
+		name:        name,
+		currentTime: testTime,
 		hours: []time.Time{
 			time.Date(2024, 6, 15, 0, 0, 0, 0, time.UTC),
 			time.Date(2024, 6, 15, 1, 0, 0, 0, time.UTC),
@@ -195,54 +183,55 @@ func Test_parseOffset(t *testing.T) {
 	}
 }
 
+// loadTimezones returns the real timezone details for names on date, in order.
+func loadTimezones(t *testing.T, date string, names ...string) timezoneDetails {
+	t.Helper()
+	zones := make(timezoneDetails, 0, len(names))
+	for _, name := range names {
+		zones = append(zones, loadTimezone(t, name, date))
+	}
+	return zones
+}
+
 func Test_parseHighlightFlag(t *testing.T) {
 	t.Parallel()
+	// On 2024-01-15 these timezones are at -5, 0, +9 and +11 all day.
+	steadyZones := []string{"America/New_York", "Europe/London", "Asia/Tokyo", "Australia/Sydney"}
+
 	tests := []struct {
-		name           string
-		highlight      string
-		expectError    bool
-		errorContains  string
-		expectedHour   int
-		expectedOffset int
-		expectedIndex  *int
-		zones          timezoneDetails
+		name          string
+		highlight     string
+		date          string
+		timezones     []string
+		expectError   bool
+		errorContains string
+		expectedIndex int
 	}{
 		{
 			name:          "empty highlight",
 			highlight:     "",
-			expectError:   false,
-			expectedIndex: new(-1),
+			expectedIndex: -1,
 		},
 		{
-			name:           "valid hour with positive offset",
-			highlight:      "15+11",
-			expectError:    false,
-			expectedHour:   15,
-			expectedOffset: 660,
+			name:          "valid hour with positive offset",
+			highlight:     "15+11",
+			expectedIndex: 4,
 		},
 		{
-			name:           "valid hour with negative offset",
-			highlight:      "9-5",
-			expectError:    false,
-			expectedHour:   9,
-			expectedOffset: -300,
+			name:          "valid hour with negative offset",
+			highlight:     "9-5",
+			expectedIndex: 14,
 		},
 		{
-			name:           "valid hour UTC",
-			highlight:      "12",
-			expectError:    false,
-			expectedHour:   12,
-			expectedOffset: 0,
+			name:          "valid hour UTC",
+			highlight:     "12",
+			expectedIndex: 12,
 		},
 		{
-			name:           "valid hour with fractional offset",
-			highlight:      "9+5.5",
-			expectError:    false,
-			expectedHour:   9,
-			expectedOffset: 330,
-			zones: timezoneDetails{
-				{name: "Asia/Kolkata", offsetMinutes: 330},
-			},
+			name:          "fractional offset rounds to nearest column",
+			highlight:     "9+5.5",
+			timezones:     []string{"Asia/Kolkata"},
+			expectedIndex: 4,
 		},
 		{
 			name:          "hour out of range (negative)",
@@ -260,77 +249,99 @@ func Test_parseHighlightFlag(t *testing.T) {
 			name:          "offset not in configured timezones",
 			highlight:     "15+6",
 			expectError:   true,
-			errorContains: "no configured timezone",
+			errorContains: "no displayed timezone",
+		},
+		{
+			name:          "offset after fall back is accepted",
+			highlight:     "9-5",
+			date:          "2026-11-01",
+			timezones:     []string{"America/New_York"},
+			expectedIndex: 14,
+		},
+		{
+			name:          "offset before fall back is rejected after it",
+			highlight:     "9-4",
+			date:          "2026-11-01",
+			timezones:     []string{"America/New_York"},
+			expectError:   true,
+			errorContains: "no displayed timezone with UTC offset of -240 minutes",
+		},
+		{
+			name:          "first of repeated hour",
+			highlight:     "1-4",
+			date:          "2026-11-01",
+			timezones:     []string{"America/New_York"},
+			expectedIndex: 5,
+		},
+		{
+			name:          "second of repeated hour",
+			highlight:     "1-5",
+			date:          "2026-11-01",
+			timezones:     []string{"America/New_York"},
+			expectedIndex: 6,
+		},
+		{
+			name:          "offset changed before display date began is accepted",
+			highlight:     "12+11",
+			date:          "2026-10-04",
+			timezones:     []string{"Australia/Sydney"},
+			expectedIndex: 1,
+		},
+		{
+			name:          "offset from before display date began is rejected",
+			highlight:     "12+10",
+			date:          "2026-10-04",
+			timezones:     []string{"Australia/Sydney"},
+			expectError:   true,
+			errorContains: "no displayed timezone with UTC offset of +600 minutes",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			zones := tt.zones
-			if zones == nil {
-				zones = testZones
+			date := tt.date
+			if date == "" {
+				date = "2024-01-15"
 			}
-			index, err := parseHighlightFlag(tt.highlight, zones)
+			timezones := tt.timezones
+			if timezones == nil {
+				timezones = steadyZones
+			}
+			index, err := parseHighlightFlag(tt.highlight, loadTimezones(t, date, timezones...))
 
 			assertError(t, err, tt.expectError, tt.errorContains)
 			if tt.expectError {
 				return
 			}
-
-			expectedIndex := 0
-			if tt.expectedIndex != nil {
-				expectedIndex = *tt.expectedIndex
-			} else {
-				highlightMinutes := ((tt.expectedHour * 60) - tt.expectedOffset) % (24 * 60)
-				if highlightMinutes < 0 {
-					highlightMinutes += 24 * 60
-				}
-				expectedIndex = int(math.Round(float64(highlightMinutes)/60.0)) % 24
-			}
-			assertEqual(t, index, expectedIndex, "Expected index %d, got %d", expectedIndex, index)
+			assertEqual(t, index, tt.expectedIndex, "Expected index %d, got %d", tt.expectedIndex, index)
 		})
 	}
 }
 
 func Test_hasTimezoneWithOffset(t *testing.T) {
 	t.Parallel()
+	// America/New_York falls back from -4 to -5 at 06:00 UTC on 2026-11-01.
+	zones := loadTimezones(t, "2026-11-01", "America/New_York", "Asia/Tokyo")
+
 	tests := []struct {
 		name     string
+		column   int
 		offset   int
 		expected bool
 	}{
-		{
-			name:     "offset exists (-5)",
-			offset:   -300,
-			expected: true,
-		},
-		{
-			name:     "offset exists (0)",
-			offset:   0,
-			expected: true,
-		},
-		{
-			name:     "offset exists (9)",
-			offset:   540,
-			expected: true,
-		},
-		{
-			name:     "offset does not exist (5)",
-			offset:   300,
-			expected: false,
-		},
-		{
-			name:     "offset does not exist (-8)",
-			offset:   -480,
-			expected: false,
-		},
+		{"offset in column before change", 5, -240, true},
+		{"offset in column after change", 6, -300, true},
+		{"offset before change not in column after it", 6, -240, false},
+		{"offset after change not in column before it", 5, -300, false},
+		{"offset of other timezone", 0, 540, true},
+		{"offset of no timezone", 12, 300, false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			result := hasTimezoneWithOffset(testZones, tt.offset)
+			result := hasTimezoneWithOffset(zones, tt.column, tt.offset)
 			assertEqual(t, result, tt.expected, "Expected %v, got %v", tt.expected, result)
 		})
 	}
@@ -386,21 +397,19 @@ func Test_formatOffset(t *testing.T) {
 	tests := []struct {
 		name     string
 		offset   int
-		halfHour bool
 		expected string
 	}{
-		{"positive whole hour offset", 300, false, "+5"},
-		{"negative whole hour offset", -480, false, "-8"},
-		{"zero offset", 0, false, "+0"},
-		{"positive half hour offset", 330, true, "+5:30"},
-		{"negative half hour offset", -570, true, "-9:30"},
+		{"positive whole hour offset", 300, "+5"},
+		{"negative whole hour offset", -480, "-8"},
+		{"zero offset", 0, "+0"},
+		{"positive half hour offset", 330, "+5:30"},
+		{"negative half hour offset", -570, "-9:30"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			zone := makeTimezoneDetail("Test/Zone", tt.offset, tt.halfHour)
-			result := formatOffset(zone)
+			result := formatOffset(tt.offset)
 			assertEqual(t, result, tt.expected, "Expected %s, got %s", tt.expected, result)
 		})
 	}
@@ -434,58 +443,72 @@ func Test_validateLiveDateExclusion(t *testing.T) {
 	}
 }
 
+// loadTimezone returns the real timezone detail for name on date, failing the test on error.
+func loadTimezone(t *testing.T, name, date string) timezoneDetail {
+	t.Helper()
+	zone, err := getZoneInfo(name, date, logger.GetLogger())
+	if err != nil {
+		t.Fatalf("getZoneInfo(%q, %q): %v", name, date, err)
+	}
+	return zone
+}
+
 func Test_formatRowLabel(t *testing.T) {
 	t.Parallel()
-	today := time.Now().Format(time.DateOnly)
-	pastDate := "2024-06-15"
-
 	tests := []struct {
 		name     string
-		zoneName string
-		abbrev   string
+		timezone string
 		date     string
-		offset   string
-		contains []string
+		want     string
 	}{
 		{
-			name:     "current date with time",
-			zoneName: "America/New_York",
-			abbrev:   "EDT",
-			date:     today,
-			offset:   "-5",
-			contains: []string{"America/New_York", "EDT", "-5", testTime.Format("3:04PM")},
+			name:     "single offset",
+			timezone: "Asia/Tokyo",
+			date:     "2026-11-01",
+			want:     "Asia/Tokyo [JST,+9]",
 		},
 		{
-			name:     "past date without time",
-			zoneName: "Europe/London",
-			abbrev:   "BST",
-			date:     pastDate,
-			offset:   "+1",
-			contains: []string{"Europe/London", "BST", "+1"},
+			name:     "half hour offset",
+			timezone: "Asia/Kolkata",
+			date:     "2024-06-15",
+			want:     "Asia/Kolkata [IST,+5:30]",
+		},
+		{
+			name:     "offset changes during display date",
+			timezone: "America/New_York",
+			date:     "2026-11-01",
+			want:     "America/New_York [EDT,-4 → EST,-5]",
+		},
+		{
+			name:     "offset changed before display date began",
+			timezone: "Australia/Sydney",
+			date:     "2026-10-04",
+			want:     "Australia/Sydney [AEDT,+11]",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			zone := timezoneDetail{
-				name:         tt.zoneName,
-				abbreviation: tt.abbrev,
-				currentTime:  testTime,
-			}
-			result := formatRowLabel(zone, tt.date, tt.offset)
-			for _, substr := range tt.contains {
-				if !strings.Contains(result, substr) {
-					t.Errorf("Expected result to contain '%s', got: %s", substr, result)
-				}
-			}
+			zone := loadTimezone(t, tt.timezone, tt.date)
+			got := formatRowLabel(zone, tt.date)
+			assertEqual(t, got, tt.want, "expected label %q, got %q", tt.want, got)
 		})
 	}
 }
 
+func Test_formatRowLabel_today(t *testing.T) {
+	t.Parallel()
+	today := time.Now().Format(time.DateOnly)
+	zone := loadTimezone(t, "Asia/Tokyo", today)
+	want := "Asia/Tokyo [JST,+9]\n" + zone.currentTime.Format("Monday, Jan 2 3:04PM")
+	got := formatRowLabel(zone, today)
+	assertEqual(t, got, want, "expected label %q, got %q", want, got)
+}
+
 func Test_formatHours(t *testing.T) {
 	t.Parallel()
-	zone := makeTimezoneDetail("America/New_York", -5, false)
+	zone := makeTimezoneDetail("America/New_York")
 
 	tests := []struct {
 		name              string
@@ -537,9 +560,6 @@ func Test_getZoneInfo(t *testing.T) {
 			validate: func(t *testing.T, zone timezoneDetail) {
 				if zone.name != "UTC" {
 					t.Errorf("Expected name 'UTC', got '%s'", zone.name)
-				}
-				if zone.offsetMinutes != 0 {
-					t.Errorf("Expected offset 0, got %d", zone.offsetMinutes)
 				}
 				if len(zone.hours) != 24 {
 					t.Errorf("Expected 24 hours, got %d", len(zone.hours))
@@ -725,10 +745,7 @@ func Test_processTimezones_invalidTimezone(t *testing.T) {
 func Test_processHighlightFlag_func(t *testing.T) {
 	t.Parallel()
 	log := logger.GetLogger()
-	zones := timezoneDetails{
-		{name: "America/New_York", offsetMinutes: -300},
-		{name: "Europe/London", offsetMinutes: 0},
-	}
+	zones := loadTimezones(t, "2024-01-15", "America/New_York", "Europe/London")
 
 	tests := []struct {
 		name          string
@@ -757,7 +774,7 @@ func Test_processHighlightFlag_func(t *testing.T) {
 			highlightVal:  "oops",
 			flagChanged:   true,
 			expectError:   true,
-			errorContains: "invalid highlight specification",
+			errorContains: "invalid format",
 		},
 	}
 
@@ -1203,8 +1220,8 @@ func Test_printTimeTable(t *testing.T) {
 	date := "2024-06-15"
 
 	zones := timezoneDetails{
-		makeTimezoneDetail("UTC", 0, false),
-		makeTimezoneDetail("America/New_York", -300, false),
+		makeTimezoneDetail("UTC"),
+		makeTimezoneDetail("America/New_York"),
 	}
 
 	// Test that it doesn't panic with no highlighted hour
@@ -1693,20 +1710,32 @@ func Test_bindFlags_arrayFlag(t *testing.T) {
 	}
 }
 
-// Test_renderTimeTable_invalidHighlight tests renderTimeTable with invalid highlight
 func Test_renderTimeTable_invalidHighlight(t *testing.T) {
 	t.Parallel()
 	log := logger.GetLogger()
-	timezones := []string{"UTC"}
-	date := "2024-06-15"
+	tests := []struct {
+		name          string
+		highlight     string
+		errorContains string
+	}{
+		{"hour out of range", "25+0", "hour must be between 0 and 23"},
+		{"offset not displayed", "9+6", "no displayed timezone"},
+	}
 
-	cmd := &cobra.Command{}
-	cmd.Flags().String("highlight", "", "")
-	_ = cmd.Flags().Set("highlight", "25+0") // Invalid hour
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cmd := &cobra.Command{}
+			cmd.Flags().String("highlight", "", "")
+			_ = cmd.Flags().Set("highlight", tt.highlight)
 
-	err := renderTimeTable(cmd, log, timezones, date, false, false, "25+0")
-	if err == nil {
-		t.Error("Expected error for invalid highlight hour")
+			err := renderTimeTable(cmd, log, []string{"UTC"}, "2024-06-15", false, false, tt.highlight)
+
+			assertError(t, err, true, tt.errorContains)
+			if n := strings.Count(err.Error(), "invalid highlight specification:"); n != 1 {
+				t.Errorf("expected prefix exactly once, got %d in %q", n, err.Error())
+			}
+		})
 	}
 }
 
@@ -1717,7 +1746,7 @@ func Test_printTimeTable_withCurrentDate(t *testing.T) {
 	date := time.Now().Format(time.DateOnly)
 
 	zones := timezoneDetails{
-		makeTimezoneDetail("UTC", 0, false),
+		makeTimezoneDetail("UTC"),
 	}
 
 	// Test with current date (should show current time in title)
@@ -1725,25 +1754,4 @@ func Test_printTimeTable_withCurrentDate(t *testing.T) {
 
 	// Test with twelve hour format
 	printTimeTable(zones, false, -1, true, date, log)
-}
-
-// Test_getZoneInfo_halfHourOffset tests getZoneInfo with half-hour offset timezone
-func Test_getZoneInfo_halfHourOffset(t *testing.T) {
-	t.Parallel()
-	log := logger.GetLogger()
-
-	// Asia/Kolkata has a +5:30 offset
-	zone, err := getZoneInfo("Asia/Kolkata", "2024-06-15", log)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if !zone.halfHourOffset {
-		t.Error("Expected halfHourOffset to be true for Asia/Kolkata")
-	}
-
-	// 330 minutes = 5 hours 30 minutes
-	if zone.offsetMinutes != 330 {
-		t.Errorf("Expected offset 330, got %d", zone.offsetMinutes)
-	}
 }
