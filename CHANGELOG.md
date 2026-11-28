@@ -1,3 +1,11 @@
+## v2.0.9 (2026-11-28)
+
+### Fix
+
+- identify the local timezone by its resolved IANA name
+- stop saving the local timezone as a selected timezone
+- read UTC offset per hour column for labels and highlight
+
 ## v2.0.8 (2026-11-28)
 
 ### Fix
