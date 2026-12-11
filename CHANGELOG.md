@@ -1,3 +1,12 @@
+## v2.0.10 (2026-12-11)
+
+### Fix
+
+- **deps**: bump github.com/jedib0t/go-pretty/v6 from 6.9.2 to 6.9.3
+- **deps**: bump github.com/charmbracelet/lipgloss from 1.1.0 to 1.1.1 (#134)
+- **deps**: bump github.com/charmbracelet/bubbletea from 1.3.10 to 1.3.11 (#133)
+- **deps**: bump github.com/charmbracelet/bubbles from 1.0.0 to 1.0.1 (#136)
+
 ## v2.0.9 (2026-11-28)
 
 ### Fix
