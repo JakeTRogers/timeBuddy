@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -680,16 +681,21 @@ func Test_getHours_invalidDate(t *testing.T) {
 }
 
 // Test_initializeConfig checks what each state of the config file logs at the default verbosity,
-// where the user sees errors only.
+// where the user sees errors only, and which commands it stops.
 func Test_initializeConfig(t *testing.T) {
+	const invalid = "color: [\n"
 	tests := []struct {
 		name    string
-		content string // empty means there is no config file
-		wantLog string // empty means nothing is logged
+		command []string // empty means the root command
+		content string   // empty means there is no config file
+		wantLog string   // empty means nothing is logged
+		wantErr string   // empty means no error
 	}{
 		{name: "no file on the first run"},
 		{name: "valid file", content: "color: true\n"},
-		{name: "invalid file", content: "color: [\n", wantLog: "failed to read config file"},
+		{name: "invalid file stops the root command", content: invalid, wantErr: "fix or delete"},
+		{name: "invalid file stops the wizard", command: []string{"wizard"}, content: invalid, wantErr: "fix or delete"},
+		{name: "invalid file does not stop list", command: []string{"list"}, content: invalid, wantLog: "failed to read config file"},
 	}
 
 	for _, tt := range tests {
@@ -700,12 +706,15 @@ func Test_initializeConfig(t *testing.T) {
 					t.Fatalf("failed to write config file: %v", err)
 				}
 			}
+			cmd, _, err := NewRootCmd().Find(tt.command)
+			if err != nil {
+				t.Fatalf("failed to find command %q: %v", tt.command, err)
+			}
 
 			var logged bytes.Buffer
 			log := zerolog.New(&logged)
-			if err := initializeConfig(NewRootCmd(), viper.New(), &log); err != nil {
-				t.Fatalf("initializeConfig() error = %v", err)
-			}
+			err = initializeConfig(cmd, viper.New(), &log)
+			assertError(t, err, tt.wantErr != "", tt.wantErr)
 
 			if tt.wantLog == "" && logged.Len() > 0 {
 				t.Errorf("initializeConfig() logged %q, want nothing", logged.String())
@@ -714,6 +723,32 @@ func Test_initializeConfig(t *testing.T) {
 				t.Errorf("initializeConfig() logged %q, want %q", logged.String(), tt.wantLog)
 			}
 		})
+	}
+}
+
+// Test_NewRootCmd_invalidConfigFile checks that a run never replaces a config file it cannot read,
+// which would lose the saved timezones over a typo.
+func Test_NewRootCmd_invalidConfigFile(t *testing.T) {
+	const content = "timezone:\n  - Asia/Tokyo\ncolor: [\n"
+	configFile := filepath.Join(setupTestHome(t), ".timeBuddy.yaml")
+	if err := os.WriteFile(configFile, []byte(content), 0o600); err != nil {
+		t.Fatalf("failed to write config file: %v", err)
+	}
+
+	var stderr bytes.Buffer
+	cmd := NewRootCmd()
+	cmd.SetArgs([]string{"--timezone", "UTC"})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(&stderr)
+	assertError(t, cmd.Execute(), true, configFile)
+
+	got, err := os.ReadFile(configFile)
+	if err != nil {
+		t.Fatalf("failed to read config file: %v", err)
+	}
+	assertEqual(t, string(got), content, "")
+	if strings.Contains(stderr.String(), "Usage:") {
+		t.Errorf("the usage text buries the error:\n%s", stderr.String())
 	}
 }
 

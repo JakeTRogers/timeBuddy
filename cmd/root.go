@@ -238,6 +238,10 @@ func initializeConfig(cmd *cobra.Command, v *viper.Viper, log *zerolog.Logger) e
 	case errors.Is(err, fs.ErrNotExist):
 		// Normal on the first run: saving the preferences creates the file.
 		log.Info().Str("configFile", configFile).Msg("no config file yet")
+	case savesPreferences(cmd):
+		// Going on would replace the file, and the preferences in it, with the defaults.
+		cmd.SilenceUsage = true // the usage text would bury the error
+		return fmt.Errorf("reading config file %s: %w; fix or delete the file, then try again", configFile, err)
 	default:
 		log.Error().Err(err).Msg("failed to read config file")
 	}
@@ -249,6 +253,12 @@ func initializeConfig(cmd *cobra.Command, v *viper.Viper, log *zerolog.Logger) e
 	bindFlags(cmd, v, log)
 
 	return nil
+}
+
+// savesPreferences reports whether cmd writes the config file. Only the root command and the wizard
+// do; the rest, such as list and shell completion, work without it.
+func savesPreferences(cmd *cobra.Command) bool {
+	return !cmd.HasParent() || cmd.Name() == "wizard"
 }
 
 // getConfigPath returns the platform-appropriate config directory path.
