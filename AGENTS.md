@@ -18,7 +18,7 @@ CLI tool for comparing times across multiple time zones, written in Go.
 
 ## Conventions
 
-- Go style: `.github/instructions/go.instructions.md`. Helpers return wrapped errors; the CLI boundary handles them — commands use `RunE`, never `Run` or `log.Fatal()`.
+- Commands use `RunE` and return wrapped errors. Only `cmd.Execute` ends the process on one.
 - Tests are table-driven, live beside the code, and are named `Test_functionName_scenario`.
 - Conventional Commits enforced by commitizen (`.cz.yaml`) via the pre-commit `commit-msg` hook; commits and release tags are GPG-signed.
 
