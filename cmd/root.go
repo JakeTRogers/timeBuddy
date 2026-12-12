@@ -4,6 +4,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -230,7 +231,7 @@ func initializeConfig(cmd *cobra.Command, v *viper.Viper, log *zerolog.Logger) e
 	v.SetConfigFile(configFile)
 
 	if err := v.ReadInConfig(); err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); ok {
+		if _, ok := errors.AsType[viper.ConfigFileNotFoundError](err); ok {
 			log.Info().Str("configFile", configFile).Msg("creating new config file")
 			if writeErr := v.SafeWriteConfigAs(configFile); writeErr != nil {
 				log.Error().Err(writeErr).Msg("failed to create config file")
@@ -584,7 +585,7 @@ func parseHighlightFlag(highlight string, zones timezoneDetails) (int, error) {
 
 	hour, offsetMinutes, err := parseOffset(highlight)
 	if err != nil {
-		return -1, fmt.Errorf("invalid format: %v", err)
+		return -1, fmt.Errorf("invalid format: %w", err)
 	}
 
 	if hour < 0 || hour > 23 {

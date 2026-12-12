@@ -651,7 +651,7 @@ func Test_getHours(t *testing.T) {
 	}
 
 	// Verify hours are sequential
-	for i := 0; i < len(hours)-1; i++ {
+	for i := range len(hours) - 1 {
 		diff := hours[i+1].Sub(hours[i])
 		if diff != time.Hour {
 			t.Errorf("Expected 1 hour difference between hours[%d] and hours[%d], got %v", i, i+1, diff)
