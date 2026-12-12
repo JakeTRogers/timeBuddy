@@ -5,6 +5,7 @@ commitizen:
   gpg_sign: true
   name: cz_conventional_commits
   tag_format: v$version
+  template: .cz.changelog.md.j2
   update_changelog_on_bump: true
   use_shortcuts: true
   version: 2.0.10

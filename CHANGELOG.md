@@ -71,7 +71,7 @@
 
 ## v2.0.0 (2025-12-22)
 
-### Feat
+### Feature
 
 - **list**: update timezone list by adding America/Coyhaique and removing obsolete entries
 - add live mode
@@ -127,7 +127,7 @@
 
 ## v1.2.0 (2025-03-01)
 
-### Feat
+### Feature
 
 - add user-selectable time highlight for --date option
 
