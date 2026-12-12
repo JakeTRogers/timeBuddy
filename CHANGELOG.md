@@ -1,3 +1,16 @@
+## v2.0.11 (2026-12-12)
+
+### Fix
+
+- keep a config file that cannot be read
+- stop reporting a missing config file on the first run
+- add /v2 to the module path
+
+### Refactor
+
+- check and wrap errors the current way
+- **agents**: drop the generic Go style file
+
 ## v2.0.10 (2026-12-11)
 
 ### Fix
