@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JakeTRogers/timeBuddy/logger"
+	"github.com/JakeTRogers/timeBuddy/v2/logger"
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
