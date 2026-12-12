@@ -6,6 +6,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"os/signal"
@@ -206,8 +207,8 @@ Learn More:
 }
 
 // initializeConfig initializes Viper configuration for the root command.
-// It sets up the config file path, reads existing config, creates a new one
-// if none exists, and binds command flags to configuration values.
+// It sets up the config file path, reads the config file if there is one, and
+// binds command flags to configuration values.
 func initializeConfig(cmd *cobra.Command, v *viper.Viper, log *zerolog.Logger) error {
 	verboseCount, _ := cmd.Flags().GetCount("verbose")
 	logger.SetLogLevel(verboseCount)
@@ -230,19 +231,15 @@ func initializeConfig(cmd *cobra.Command, v *viper.Viper, log *zerolog.Logger) e
 	v.AddConfigPath(configPath)
 	v.SetConfigFile(configFile)
 
-	if err := v.ReadInConfig(); err != nil {
-		if _, ok := errors.AsType[viper.ConfigFileNotFoundError](err); ok {
-			log.Info().Str("configFile", configFile).Msg("creating new config file")
-			if writeErr := v.SafeWriteConfigAs(configFile); writeErr != nil {
-				log.Error().Err(writeErr).Msg("failed to create config file")
-			} else {
-				log.Info().Str("configFile", configFile).Msg("config file created successfully")
-			}
-		} else {
-			log.Error().Err(err).Msg("failed to read config file")
-		}
-	} else {
+	err := v.ReadInConfig()
+	switch {
+	case err == nil:
 		log.Debug().Str("configFile", configFile).Msg("config file loaded")
+	case errors.Is(err, fs.ErrNotExist):
+		// Normal on the first run: saving the preferences creates the file.
+		log.Info().Str("configFile", configFile).Msg("no config file yet")
+	default:
+		log.Error().Err(err).Msg("failed to read config file")
 	}
 
 	v.SetEnvPrefix("TIMEBUDDY")

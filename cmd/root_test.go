@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/JakeTRogers/timeBuddy/v2/logger"
 	"github.com/jedib0t/go-pretty/v6/table"
+	"github.com/rs/zerolog"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -677,19 +679,41 @@ func Test_getHours_invalidDate(t *testing.T) {
 	}
 }
 
+// Test_initializeConfig checks what each state of the config file logs at the default verbosity,
+// where the user sees errors only.
 func Test_initializeConfig(t *testing.T) {
-	log := logger.GetLogger()
-	v := viper.New()
+	tests := []struct {
+		name    string
+		content string // empty means there is no config file
+		wantLog string // empty means nothing is logged
+	}{
+		{name: "no file on the first run"},
+		{name: "valid file", content: "color: true\n"},
+		{name: "invalid file", content: "color: [\n", wantLog: "failed to read config file"},
+	}
 
-	setupTestHome(t)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			configFile := filepath.Join(setupTestHome(t), ".timeBuddy.yaml")
+			if tt.content != "" {
+				if err := os.WriteFile(configFile, []byte(tt.content), 0o600); err != nil {
+					t.Fatalf("failed to write config file: %v", err)
+				}
+			}
 
-	// Create a test command with required flags
-	cmd := NewRootCmd()
+			var logged bytes.Buffer
+			log := zerolog.New(&logged)
+			if err := initializeConfig(NewRootCmd(), viper.New(), &log); err != nil {
+				t.Fatalf("initializeConfig() error = %v", err)
+			}
 
-	// Test initialization - just verify it doesn't error
-	err := initializeConfig(cmd, v, log)
-	if err != nil {
-		t.Errorf("initializeConfig failed: %v", err)
+			if tt.wantLog == "" && logged.Len() > 0 {
+				t.Errorf("initializeConfig() logged %q, want nothing", logged.String())
+			}
+			if !strings.Contains(logged.String(), tt.wantLog) {
+				t.Errorf("initializeConfig() logged %q, want %q", logged.String(), tt.wantLog)
+			}
+		})
 	}
 }
 
