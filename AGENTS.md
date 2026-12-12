@@ -7,7 +7,8 @@ CLI tool for comparing times across multiple time zones, written in Go.
 - Build: `go build -o timeBuddy .`
 - Test: `go test ./...` (single test: `go test ./cmd -run Test_buildTree`)
 - Lint: `golangci-lint run`
-- All checks: `pre-commit run --all-files` (lint, race-enabled tests, coverage gate)
+- Tests as CI runs them: `scripts/test-coverage.sh` (race detector, coverage minimum)
+- All checks: `pre-commit run --all-files`
 
 ## Architecture
 
@@ -23,7 +24,8 @@ CLI tool for comparing times across multiple time zones, written in Go.
 
 ## Gotchas
 
-- The pre-commit coverage hook fails if total test coverage drops below 85%.
+- Pre-commit and the required CI jobs enforce the same lint, `go mod tidy` and test checks. `scripts/test-coverage.sh` sets the coverage minimum; when it fails, add tests and keep the minimum.
+- Set the golangci-lint version only in `.pre-commit-config.yaml`: `lint.yml` reads it from the `# frozen: vX.Y.Z` comment beside `rev`, so change the hash and the comment together.
 - The version string lives in `cmd/root.go`; CI (`verBumpChkr.yml`) fails a PR whose commits call for a release (`feat`, `fix`, `refactor`, `perf`, breaking) without a matching bump, or that bumps it when none do. It is managed by `cz bump` (`version_files` in `.cz.yaml`).
 - `time/tzdata` is embedded via blank import, so tests pass without system timezone data.
 - Releases are cut by GoReleaser when a `v*` tag is pushed — never build release artifacts by hand.
