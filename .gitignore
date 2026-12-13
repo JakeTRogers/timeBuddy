@@ -19,3 +19,9 @@
 
 # Go workspace file
 go.work
+
+# Application binary
+/timeBuddy
+
+# GoReleaser output
+dist/

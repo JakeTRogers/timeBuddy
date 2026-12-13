@@ -4,7 +4,9 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"os/signal"
@@ -17,7 +19,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
-	"github.com/JakeTRogers/timeBuddy/logger"
+	"github.com/JakeTRogers/timeBuddy/v2/logger"
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/jedib0t/go-pretty/v6/text"
 	"github.com/rs/zerolog"
@@ -64,7 +66,7 @@ func newRootCmd(resolveLocal func() localZone) *cobra.Command {
 
 	rootCmd := &cobra.Command{
 		Use:     "timeBuddy",
-		Version: "v2.0.10",
+		Version: "v2.0.11",
 		Short:   "CLI version of World Time Buddy",
 		Long: `timeBuddy is a Command Line Interface (CLI) tool designed to display the current time across multiple time zones. This
 tool is particularly useful for scheduling meetings with participants in various time zones. By default, timeBuddy
@@ -205,8 +207,8 @@ Learn More:
 }
 
 // initializeConfig initializes Viper configuration for the root command.
-// It sets up the config file path, reads existing config, creates a new one
-// if none exists, and binds command flags to configuration values.
+// It sets up the config file path, reads the config file if there is one, and
+// binds command flags to configuration values.
 func initializeConfig(cmd *cobra.Command, v *viper.Viper, log *zerolog.Logger) error {
 	verboseCount, _ := cmd.Flags().GetCount("verbose")
 	logger.SetLogLevel(verboseCount)
@@ -229,19 +231,19 @@ func initializeConfig(cmd *cobra.Command, v *viper.Viper, log *zerolog.Logger) e
 	v.AddConfigPath(configPath)
 	v.SetConfigFile(configFile)
 
-	if err := v.ReadInConfig(); err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); ok {
-			log.Info().Str("configFile", configFile).Msg("creating new config file")
-			if writeErr := v.SafeWriteConfigAs(configFile); writeErr != nil {
-				log.Error().Err(writeErr).Msg("failed to create config file")
-			} else {
-				log.Info().Str("configFile", configFile).Msg("config file created successfully")
-			}
-		} else {
-			log.Error().Err(err).Msg("failed to read config file")
-		}
-	} else {
+	err := v.ReadInConfig()
+	switch {
+	case err == nil:
 		log.Debug().Str("configFile", configFile).Msg("config file loaded")
+	case errors.Is(err, fs.ErrNotExist):
+		// Normal on the first run: saving the preferences creates the file.
+		log.Info().Str("configFile", configFile).Msg("no config file yet")
+	case savesPreferences(cmd):
+		// Going on would replace the file, and the preferences in it, with the defaults.
+		cmd.SilenceUsage = true // the usage text would bury the error
+		return fmt.Errorf("reading config file %s: %w; fix or delete the file, then try again", configFile, err)
+	default:
+		log.Error().Err(err).Msg("failed to read config file")
 	}
 
 	v.SetEnvPrefix("TIMEBUDDY")
@@ -251,6 +253,12 @@ func initializeConfig(cmd *cobra.Command, v *viper.Viper, log *zerolog.Logger) e
 	bindFlags(cmd, v, log)
 
 	return nil
+}
+
+// savesPreferences reports whether cmd writes the config file. Only the root command and the wizard
+// do; the rest, such as list and shell completion, work without it.
+func savesPreferences(cmd *cobra.Command) bool {
+	return !cmd.HasParent() || cmd.Name() == "wizard"
 }
 
 // getConfigPath returns the platform-appropriate config directory path.
@@ -584,7 +592,7 @@ func parseHighlightFlag(highlight string, zones timezoneDetails) (int, error) {
 
 	hour, offsetMinutes, err := parseOffset(highlight)
 	if err != nil {
-		return -1, fmt.Errorf("invalid format: %v", err)
+		return -1, fmt.Errorf("invalid format: %w", err)
 	}
 
 	if hour < 0 || hour > 23 {

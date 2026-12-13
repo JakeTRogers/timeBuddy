@@ -1,4 +1,4 @@
-module github.com/JakeTRogers/timeBuddy
+module github.com/JakeTRogers/timeBuddy/v2
 
 go 1.27
 

@@ -14,7 +14,7 @@ specify your preferred time zones only once. The order in which you specify the 
 - Windows: `$HOME/AppData/Roaming/.timeBuddy.yaml`
 - Linux/macOS: `~/.config/.timeBuddy.yaml`
 
-If the configuration file does not exist, it will be created. The configuration file has the following format:
+If the configuration file does not exist, it will be created. If timeBuddy cannot read it, for example because of a typo, it stops with an error and leaves the file as it is. The configuration file has the following format:
 
 ```yaml
 color: true

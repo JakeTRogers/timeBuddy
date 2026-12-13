@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/JakeTRogers/timeBuddy/logger"
+	"github.com/JakeTRogers/timeBuddy/v2/logger"
 	"github.com/spf13/cobra"
 )
 
