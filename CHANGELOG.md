@@ -1,3 +1,9 @@
+## v2.0.12 (2026-12-14)
+
+### Fix
+
+- **deps**: bump github.com/jedib0t/go-pretty/v6 from 6.9.3 to 6.9.4
+
 ## v2.0.11 (2026-12-12)
 
 ### Fix
